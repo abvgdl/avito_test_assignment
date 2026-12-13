@@ -1,0 +1,30 @@
+stage: full
+output_dir: null
+candidate_dir: null
+checkpoint_dir: null
+seed: 42
+data:
+  train: data/train.csv
+  val: data/val.csv
+  test: data/test.csv
+generator:
+  mode: extended
+model:
+  name: catboost
+  seller_context: true
+  iterations: 450
+  depth: 6
+  learning_rate: 0.08
+  threads: 4
+decision:
+  min_threshold: 0.0
+  max_threshold: 1.0
+  threshold_steps: 201
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: runs/${now:%Y-%m-%d}/${now:%H-%M-%S}_${generator.mode}_${model.name}_${stage}
+  sweep:
+    dir: runs/${now:%Y-%m-%d}/${now:%H-%M-%S}_sweep
+    subdir: ${hydra.job.num}_${generator.mode}_${model.name}
