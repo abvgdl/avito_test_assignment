@@ -20,6 +20,12 @@ decision:
   min_threshold: 0.0
   max_threshold: 1.0
   threshold_steps: 201
+price_classifier:
+  enabled: false
+  c: 1.0
+  min_df: 3
+  threshold_steps: 41
+  holdout_fraction: 0.5
 hydra:
   job:
     chdir: false

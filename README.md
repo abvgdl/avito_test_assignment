@@ -42,6 +42,17 @@ python -m avito_price.run stage=predict checkpoint_dir=runs/extended_catboost \
 
 `candidate_dir` переиспользует сохранённые CSV кандидатов и проверяет их хеши вместе с хешами исходных данных. `output_dir` должен указывать на каталог нового запуска. Если Hydra отсутствует и зависимости CatBoost и PyYAML уже установлены, `python -m avito_price.run --plain KEY=VALUE ...` читает тот же YAML для одиночного запуска. Для перебора конфигураций Hydra нужен установленный `hydra-core`.
 
+### Классификатор PRICE/NONE
+
+```bash
+python -m avito_price.run stage=evaluate price_classifier.enabled=true \
+  candidate_dir=runs/candidates_extended output_dir=runs/extended_catboost_price_classifier
+```
+
+TF‑IDF по символьным 3–5-граммам и словесным 1–2-граммам кодирует реплики покупателя. Логистическая регрессия дополнительно получает вертикаль и признаки генерации кандидатов. Метка `PRICE` соответствует `target != NONE`. Обе модели учатся на `train`. При включённом классификаторе `val` делится на две части со стратификацией по вертикали и наличию цены. Пороги подбираются на первой части. Метрики классификации и сравнение CatBoost с фильтром и без него считаются на второй части.
+
+Итог сравнения берётся из `price_classifier` в `metrics.json`. `price_classifier_predictions.csv` содержит вероятности, признаки принадлежности к части валидации и оба прогноза. `price_classifier_grid.csv` содержит результаты подбора порогов. Фильтр включается тем же `price_classifier.enabled=true` при `stage=full` или `stage=predict` с чекпойнтом обученного классификатора.
+
 ## Метрики
 
 | Что проверяем | Метрика |
