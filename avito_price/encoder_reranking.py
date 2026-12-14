@@ -6,7 +6,7 @@ from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import yaml
 from joblib import load
@@ -80,6 +80,19 @@ def audit_val(output, dialogues, saved_rows, baseline_ranked, encoder_ranked, pr
                 "predictions": {name: answers[i] for name, answers in predictions.items()},
             }
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def archive_checkpoint(output):
+    archive_path = output / "encoder_checkpoint.zip"
+    pending_path = archive_path.with_suffix(".zip.tmp")
+    with ZipFile(pending_path, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+        for file in sorted((output / "checkpoint").iterdir()):
+            if file.is_file():
+                archive.write(file, file.relative_to(output))
+        for name in ("config.json", "thresholds.json", "metrics.json"):
+            archive.write(output / name, name)
+    pending_path.replace(archive_path)
+    return archive_path
 
 
 def run_evaluation(config):
@@ -175,9 +188,10 @@ def run_evaluation(config):
         "encoder_ranking": ranking_metrics(val, encoder_ranked), "val": results, "seconds": timings,
     }
     write_json(output / "metrics.json", metrics)
+    checkpoint_archive = archive_checkpoint(output)
     for name, result in results.items():
         print(f"{name}: macro-F1 {result['macro_f1']:.6f}, Services {result['by_vertical']['Services']['f1']:.6f}")
-    print(f"Selected: {selected}. Run saved to {output}")
+    print(f"Selected: {selected}. Run saved to {output}. Checkpoint archive: {checkpoint_archive}")
 
 
 def run_submission(config):

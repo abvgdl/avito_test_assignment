@@ -1,9 +1,12 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from avito_price.candidates import extract_candidates
 from avito_price.data import NONE, Dialogue, Message
 from avito_price.encoder_ranker import END, ROLES, START, competitive_examples, encode_dialogue_candidates
-from avito_price.encoder_reranking import ranking_changes
+from avito_price.encoder_reranking import archive_checkpoint, ranking_changes
 
 
 class TestTokenizer:
@@ -50,3 +53,20 @@ class EncoderRankerTest(unittest.TestCase):
         self.assertEqual(ranking_changes(dialogues, groups, old, new)["Services"], {
             "covered": 2, "baseline_top_exact": 1, "encoder_top_exact": 1, "top_corrected": 1, "top_broken": 1,
         })
+
+    def test_archive_carries_weights_tokenizer_and_decision_metadata(self):
+        with TemporaryDirectory() as folder:
+            output = Path(folder)
+            model = output / "checkpoint"
+            model.mkdir()
+            weights = b"test checkpoint bytes"
+            (model / "model.safetensors").write_bytes(weights)
+            (model / "tokenizer.json").write_text("{}", encoding="utf8")
+            names = ("config.json", "thresholds.json", "metrics.json")
+            for name in names:
+                (output / name).write_text("{}", encoding="utf8")
+            with ZipFile(archive_checkpoint(output)) as archive:
+                self.assertEqual(set(archive.namelist()), {
+                    *names, "checkpoint/model.safetensors", "checkpoint/tokenizer.json",
+                })
+                self.assertEqual(archive.read("checkpoint/model.safetensors"), weights)
