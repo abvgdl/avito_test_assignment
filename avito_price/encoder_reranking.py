@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from dataclasses import asdict
@@ -236,6 +237,9 @@ def run_submission(config):
 
 
 def run(config):
+    # Transformers checks these flags on its first import in the ranker or submission path.
+    os.environ["USE_TF"] = "0"
+    os.environ["USE_TORCH"] = "1"
     if config["phase"] == "submission":
         run_submission(config)
     elif config["phase"] == "evaluate":

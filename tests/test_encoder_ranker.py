@@ -1,12 +1,14 @@
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from avito_price.candidates import extract_candidates
 from avito_price.data import NONE, Dialogue, Message
 from avito_price.encoder_ranker import END, ROLES, START, competitive_examples, encode_dialogue_candidates
-from avito_price.encoder_reranking import archive_checkpoint, ranking_changes
+from avito_price.encoder_reranking import archive_checkpoint, ranking_changes, run
 
 
 class TestTokenizer:
@@ -70,3 +72,13 @@ class EncoderRankerTest(unittest.TestCase):
                     *names, "checkpoint/model.safetensors", "checkpoint/tokenizer.json",
                 })
                 self.assertEqual(archive.read("checkpoint/model.safetensors"), weights)
+
+    def test_pytorch_backend_is_selected_before_loading_transformers(self):
+        def verify_backend(_config):
+            self.assertEqual(os.environ["USE_TF"], "0")
+            self.assertEqual(os.environ["USE_TORCH"], "1")
+
+        with patch.dict(os.environ, {"USE_TF": "1", "USE_TORCH": "0"}), patch(
+            "avito_price.encoder_reranking.run_evaluation", side_effect=verify_backend,
+        ):
+            run({"phase": "evaluate"})

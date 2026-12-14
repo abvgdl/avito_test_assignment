@@ -84,13 +84,15 @@ python -m avito_price.encoder_diagnostics --plain
 
 ### Отдельный эксперимент с ранжировщиком RuBERT-tiny2
 
-Для запуска в JupyterLab нужен доступный CUDA-драйвер и PyTorch с CUDA. Установите зависимости в окружение выбранного ядра. Архивы `dialogue_presence_evaluation.zip` и `services_evaluation.zip` должны находиться в `runs/encoder/reference/`.
+Для запуска в JupyterLab нужен доступный CUDA-драйвер и PyTorch с CUDA. Установите зависимости энкодера в окружение выбранного ядра. `requirements-encoder.txt` фиксирует NumPy 1.26.4 для совместимости со старым CUDA-образом JupyterLab. Архивы `dialogue_presence_evaluation.zip` и `services_evaluation.zip` должны находиться в `runs/encoder/reference/`.
 
 ```bash
 python -m pip install -r requirements-encoder.txt
 nvidia-smi -L
 python -m avito_price.encoder_reranking --config-name encoder_reranking_a100
 ```
+
+Если в каталоге прерванного запуска уже есть `config.json`, для повтора задайте новый `output_dir`, например `output_dir=runs/encoder/reranking_a100_retry`.
 
 Профиль A100 использует 256 токенов, батч 32 и три эпохи. На поддерживаемых CUDA-устройствах включается BF16. Модель учится на диалогах с точной ценой и конкурирующими кандидатами. Для каждого примера роли и границы текущего кандидата отмечены отдельными токенами. Списки кандидатов на `val.csv` сверяются с этапом 2. До чтения `val.csv` пороги произведения скоров подбираются на фолде 0 из архивных `train`-прогнозов. На `val` сравниваются CatBoost с исходным порогом, CatBoost с переподобранным порогом и RuBERT-tiny2 с теми же вероятностями `dialogue_presence`.
 
