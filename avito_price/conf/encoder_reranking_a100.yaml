@@ -1,0 +1,10 @@
+defaults:
+  - encoder_reranking
+  - _self_
+
+output_dir: runs/encoder/reranking_a100
+encoder:
+  device: cuda
+  max_length: 256
+  batch_size: 32
+  epochs: 3

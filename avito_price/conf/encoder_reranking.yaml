@@ -1,0 +1,25 @@
+defaults:
+  - encoder_diagnostics
+  - _self_
+
+output_dir: runs/encoder/reranking
+phase: evaluate
+evaluation_run: null
+test_file: data/test.csv
+presence_checkpoint: runs/encoder/diagnosis/dialogue_presence.joblib
+seed: 42
+calibration_fold: 0
+decision:
+  min_threshold: 0.0
+  max_threshold: 1.0
+  threshold_steps: 201
+encoder:
+  model: cointegrated/rubert-tiny2
+  revision: e8ed3b0c8bbf4fb6984c3de043bf7d2f4e5969ae
+  device: auto
+  threads: 4
+  bf16: true
+  max_length: 128
+  batch_size: 16
+  epochs: 2
+  learning_rate: 0.00002
