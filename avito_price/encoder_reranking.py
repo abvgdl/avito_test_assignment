@@ -14,6 +14,7 @@ from joblib import load
 
 from .candidates import generate
 from .data import NONE, VERTICALS, load_dialogues, write_csv, write_submission
+from .encoder_audit import compare_decisions
 from .encoder_diagnostics import POLICY, diagnose_split, read_csv_member, score_decision
 from .encoder_ranker import competitive_examples, encode_dialogue_candidates, fit_ranker, load_tokenizer, score_ranker, select_device
 from .dialogue_presence import dialogue_probabilities
@@ -83,6 +84,30 @@ def audit_val(output, dialogues, saved_rows, baseline_ranked, encoder_ranked, pr
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def decision_audit(output, dialogues, ranking_path, cutoffs):
+    with ranking_path.open(encoding="utf-8") as stream:
+        rows = [json.loads(line) for line in stream]
+    return compare_decisions(dialogues, rows, cutoffs, output / "val_decisions.jsonl")
+
+
+def run_saved_audit(config):
+    if not config["evaluation_run"]:
+        raise ValueError("Set evaluation_run to a completed encoder comparison")
+    previous = Path(config["evaluation_run"])
+    metrics = json.loads((previous / "metrics.json").read_text(encoding="utf-8"))
+    cutoff = json.loads((previous / "thresholds.json").read_text(encoding="utf-8"))
+    val_path = Path(config["data"]["val"])
+    if fingerprint(val_path) != metrics["data_sha256"]["val"]:
+        raise ValueError("Validation data differs from the saved evaluation")
+    output = Path(config["output_dir"])
+    output.mkdir(parents=True, exist_ok=True)
+    if (output / "val_decisions.jsonl").exists():
+        raise ValueError(f"Use a new audit directory: {output}")
+    report = decision_audit(output, load_dialogues(val_path, labelled=True), previous / "val_rankings.jsonl", cutoff)
+    write_json(output / "decision_audit.json", {"evaluation_run": str(previous), "thresholds": cutoff, **report})
+    print(f"Saved decision audit to {output}")
+
+
 def archive_checkpoint(output):
     archive_path = output / "encoder_checkpoint.zip"
     pending_path = archive_path.with_suffix(".zip.tmp")
@@ -102,9 +127,12 @@ def run_evaluation(config):
     if (output / "config.json").exists():
         raise ValueError(f"Use a new run directory: {output}")
     settings = config["encoder"]
-    tokenizer = load_tokenizer(settings["model"], settings["revision"])
     device = select_device(settings)
     print(f"Encoder device: {device}", flush=True)
+    for path in (*config["reference"].values(), *config["data"].values()):
+        if not Path(path).is_file():
+            raise FileNotFoundError(path)
+    tokenizer = load_tokenizer(settings["model"], settings["revision"])
     output.mkdir(parents=True, exist_ok=True)
     write_json(output / "config.json", config)
     timings = {"load_tokenizer": perf_counter() - started}
@@ -128,26 +156,45 @@ def run_evaluation(config):
 
         at = perf_counter()
         examples = encoded_examples([train[i] for i in fitting], [train_groups[i] for i in fitting], tokenizer, settings["max_length"])
-        calibration_model, calibration_losses = fit_ranker(tokenizer, examples, settings, config["seed"], device)
         training_examples = len(examples)
         calibration_dialogues = [train[i] for i in calibration]
         calibration_groups = [train_groups[i] for i in calibration]
-        calibration_ranked = rank(calibration_groups, score_ranker(calibration_model, tokenizer, calibration_dialogues,
-                                                                    calibration_groups, settings, device))
-        del calibration_model
         calibration_rows = [oof[i] for i in calibration]
         base_top = saved_top(calibration_rows)
-        encoder_top = top_scores(calibration_ranked)
+        calibration_epochs = []
+        selected_epoch, selected_top, best_correct = None, None, -1
+
+        def evaluate_epoch(epoch, model, loss):
+            nonlocal selected_epoch, selected_top, best_correct
+            scores = score_ranker(model, tokenizer, calibration_dialogues, calibration_groups, settings, device)
+            tops = top_scores(rank(calibration_groups, scores))
+            changes = ranking_changes(calibration_dialogues, calibration_groups, base_top, tops)
+            calibration_epochs.append({"epoch": epoch, "train_loss": loss, "top1": changes})
+            overall = changes["overall"]
+            if overall.get("encoder_top_exact", 0) > best_correct:
+                selected_epoch, selected_top = epoch, tops
+                best_correct = overall.get("encoder_top_exact", 0)
+            print(f"Held-out train fold top-1 at epoch {epoch}: {overall}", flush=True)
+
+        select_epoch = config["select_epoch_on_fold"]
+        calibration_model, calibration_losses = fit_ranker(
+            tokenizer, examples, settings, config["seed"], device, evaluate_epoch if select_epoch else None,
+        )
+        if not select_epoch:
+            evaluate_epoch(settings["epochs"], calibration_model, calibration_losses[-1])
+        del calibration_model
         probabilities = [float(row["dialogue_probability"]) for row in calibration_rows]
-        cutoff, grid = calibrate(calibration_dialogues, base_top, encoder_top, probabilities, thresholds(config["decision"]))
-        write_json(output / "thresholds.json", {"baseline_original": base_cutoff, **cutoff})
+        cutoff, grid = calibrate(calibration_dialogues, base_top, selected_top, probabilities, thresholds(config["decision"]))
+        cutoffs = {"baseline_original": base_cutoff, **cutoff}
+        write_json(output / "thresholds.json", cutoffs)
+        write_json(output / "calibration_epochs.json", {"selected_epoch": selected_epoch, "epochs": calibration_epochs})
         write_csv(output / "threshold_grid.csv", ("threshold", "catboost_macro_f1", "encoder_macro_f1"), grid)
         timings["fit_and_calibrate"] = perf_counter() - at
-        print(f"Thresholds locked on train fold {config['calibration_fold']}: {cutoff}", flush=True)
+        print(f"Epoch {selected_epoch} and thresholds locked on train fold {config['calibration_fold']}: {cutoff}", flush=True)
 
         at = perf_counter()
         examples = encoded_examples(train, train_groups, tokenizer, settings["max_length"])
-        ranker, losses = fit_ranker(tokenizer, examples, settings, config["seed"], device)
+        ranker, losses = fit_ranker(tokenizer, examples, dict(settings, epochs=selected_epoch), config["seed"], device)
         ranker.save_pretrained(output / "checkpoint", safe_serialization=True)
         tokenizer.save_pretrained(output / "checkpoint")
         timings["full_fit"] = perf_counter() - at
@@ -170,6 +217,8 @@ def run_evaluation(config):
             "encoder": predict(top_scores(encoder_ranked), probabilities, cutoff["encoder"]),
         }
         audit_val(output, val, val_rows, baseline_ranked, encoder_ranked, probabilities, predictions)
+        decisions = decision_audit(output, val, output / "val_rankings.jsonl", cutoffs)
+        write_json(output / "decision_audit.json", decisions)
         timings["validation"] = perf_counter() - at
 
     results = {name: exact_macro_f1(val, answers) for name, answers in predictions.items()}
@@ -181,17 +230,22 @@ def run_evaluation(config):
     metrics = {
         "baseline_source_sha": reference["git_sha"], "data_sha256": reference["data_sha256"], "device": str(device),
         "checkpoint_revision": getattr(ranker.config, "_commit_hash", None),
+        "model_parameters": sum(parameter.numel() for parameter in ranker.parameters()),
         "versions": {**package_versions(), "torch": version("torch"), "transformers": version("transformers")},
         "selected_policy": selected,
+        "selected_epoch": selected_epoch, "calibration_epoch_top1": calibration_epochs, "thresholds": cutoffs,
         "calibration_dialogues": len(calibration), "calibration_fit_candidates": training_examples,
         "full_fit_candidates": len(examples), "loss": {"calibration_fit": calibration_losses, "full_fit": losses},
         "coverage": validation["diagnostic"], "ranking_changes": changes,
         "encoder_ranking": ranking_metrics(val, encoder_ranked), "val": results, "seconds": timings,
+        "decision_audit": decisions,
     }
     write_json(output / "metrics.json", metrics)
     checkpoint_archive = archive_checkpoint(output)
     for name, result in results.items():
         print(f"{name}: macro-F1 {result['macro_f1']:.6f}, Services {result['by_vertical']['Services']['f1']:.6f}")
+    for name, change in changes.items():
+        print(f"{name} top-1 before NONE: {change}")
     print(f"Selected: {selected}. Run saved to {output}. Checkpoint archive: {checkpoint_archive}")
 
 
@@ -244,8 +298,10 @@ def run(config):
         run_submission(config)
     elif config["phase"] == "evaluate":
         run_evaluation(config)
+    elif config["phase"] == "audit":
+        run_saved_audit(config)
     else:
-        raise ValueError("Use phase=evaluate or phase=submission")
+        raise ValueError("Use phase=evaluate, phase=audit or phase=submission")
 
 
 def main():

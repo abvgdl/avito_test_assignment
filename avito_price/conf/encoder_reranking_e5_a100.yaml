@@ -1,0 +1,8 @@
+defaults:
+  - encoder_reranking_tiny2_a100
+  - _self_
+
+output_dir: runs/encoder/reranking_e5_a100
+encoder:
+  model: intfloat/multilingual-e5-small
+  revision: 4a4cddf9cf6d77a61cc1c73f824ec2127773db85

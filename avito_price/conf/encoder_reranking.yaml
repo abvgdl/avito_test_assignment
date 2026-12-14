@@ -9,6 +9,7 @@ test_file: data/test.csv
 presence_checkpoint: runs/encoder/diagnosis/dialogue_presence.joblib
 seed: 42
 calibration_fold: 0
+select_epoch_on_fold: false
 decision:
   min_threshold: 0.0
   max_threshold: 1.0

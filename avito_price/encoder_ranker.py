@@ -68,7 +68,10 @@ def select_device(config):
 
     torch.set_num_threads(config["threads"])
     if config["device"] != "auto":
-        return torch.device(config["device"])
+        device = torch.device(config["device"])
+        if device.type == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("CUDA is unavailable in this Python environment. Check the JupyterLab kernel and PyTorch installation.")
+        return device
     if torch.cuda.is_available():
         return torch.device("cuda")
     if torch.backends.mps.is_available():
@@ -84,7 +87,7 @@ def autocast_context(config, device):
     return nullcontext()
 
 
-def fit_ranker(tokenizer, examples, config, seed, device):
+def fit_ranker(tokenizer, examples, config, seed, device, on_epoch=None):
     import torch
     from transformers import AutoModelForSequenceClassification
 
@@ -95,12 +98,13 @@ def fit_ranker(tokenizer, examples, config, seed, device):
         config["model"], revision=config["revision"], trust_remote_code=False, use_safetensors=True, num_labels=2,
     )
     ranker.resize_token_embeddings(len(tokenizer), mean_resizing=False)
-    ranker.to(device).train()
+    ranker.to(device)
     optimizer = torch.optim.AdamW(ranker.parameters(), lr=config["learning_rate"])
     rng = random.Random(seed)
     indices = list(range(len(examples)))
     history = []
     for epoch in range(config["epochs"]):
+        ranker.train()
         rng.shuffle(indices)
         epoch_loss = 0.0
         size = config["batch_size"]
@@ -116,6 +120,8 @@ def fit_ranker(tokenizer, examples, config, seed, device):
             epoch_loss += float(result.loss.detach()) * len(batch)
         history.append(epoch_loss / len(examples))
         print(f"Epoch {epoch + 1}: loss {history[-1]:.5f}", flush=True)
+        if on_epoch is not None:
+            on_epoch(epoch + 1, ranker, history[-1])
     return ranker, history
 
 

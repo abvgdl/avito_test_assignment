@@ -1,0 +1,8 @@
+defaults:
+  - encoder_reranking_a100
+  - _self_
+
+output_dir: runs/encoder/reranking_tiny2_a100
+select_epoch_on_fold: true
+encoder:
+  epochs: 8
