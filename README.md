@@ -107,6 +107,40 @@ python -m avito_price.encoder_reranking --config-name encoder_reranking_a100 \
   output_dir=runs/encoder/reranking_stepik
 ```
 
+#### Дополнительные эпохи и более крупный энкодер на A100
+
+Обновите код в распакованном проекте. Оставьте `train.csv`, `val.csv` и оба архива прошлых оценок на прежних местах. В JupyterLab запустите `%pip install -r requirements-encoder.txt`. Если ядро уже импортировало NumPy или Transformers, перезапустите его. Профили используют установленный в образе PyTorch с CUDA и NumPy 1.26.4.
+
+Выполните эту ячейку из папки проекта. Сначала она разбирает прошлый прогон, если он сохранился на диске, затем последовательно обучает обе модели. Каждый запуск получает новую папку.
+
+```python
+from pathlib import Path
+from subprocess import run
+from sys import executable
+from uuid import uuid4
+
+import torch
+
+assert torch.cuda.is_available(), "В ядре JupyterLab недоступна CUDA"
+print(torch.cuda.get_device_name(0), flush=True)
+
+common = [executable, "-m", "avito_price.encoder_reranking"]
+old_run = Path("runs/encoder/reranking_a100_1b2dc191")
+if (old_run / "val_rankings.jsonl").is_file():
+    audit = f"runs/encoder/tiny2_previous_audit_{uuid4().hex[:8]}"
+    print(audit, flush=True)
+    run([*common, "phase=audit", f"evaluation_run={old_run}", f"output_dir={audit}"], check=True)
+
+for profile in ("encoder_reranking_tiny2_a100", "encoder_reranking_e5_a100"):
+    output = f"runs/encoder/{profile}_{uuid4().hex[:8]}"
+    print(output, flush=True)
+    run([*common, "--config-name", profile, f"output_dir={output}"], check=True)
+```
+
+Оба профиля используют одинаковые обучающие примеры, до восьми эпох, 256 токенов, батч 32 и `learning_rate=2e-5`. Меняется предобученная модель. После каждой эпохи измеряется top‑1 до `NONE` на одном и том же отложенном фолде 0 внутри `train`. По нему выбирается эпоха с максимальным числом точных первых кандидатов, при равенстве — более ранняя. Порог каждой модели подбирается для выбранной эпохи на этом же фолде. После фиксации эпохи и порога модель заново обучается на всём `train` и оценивается на `val.csv`. `test.csv` в этих запусках не используется.
+
+`calibration_epochs.json` содержит сравнение эпох, в том числе третьей эпохи Tiny2 и E5. `metrics.json` содержит F1, top‑1 и разбор ошибок по вертикалям. В `decision_audit.json` можно сравнить скоры энкодера при пороге CatBoost и при собственном пороге энкодера. В `val_decisions.jsonl` есть решения по каждому диалогу, произведение скоров и признаки позиции, торга и совпадения с ценой продавца для случаев, где модели расходятся в выборе точного первого кандидата. Каждый обучающий запуск сохраняет свой `encoder_checkpoint.zip`.
+
 ## Метрики
 
 | Что проверяем | Метрика |
