@@ -1,0 +1,10 @@
+data:
+  train: data/train.csv
+  val: data/val.csv
+reference:
+  presence: runs/encoder/reference/dialogue_presence_evaluation.zip
+  catboost: runs/encoder/reference/services_evaluation.zip
+output_dir: runs/encoder/diagnosis
+hydra:
+  job:
+    chdir: false
