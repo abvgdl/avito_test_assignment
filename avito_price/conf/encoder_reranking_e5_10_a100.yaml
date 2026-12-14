@@ -1,0 +1,8 @@
+defaults:
+  - encoder_reranking_e5_a100
+  - _self_
+
+output_dir: runs/encoder/reranking_e5_10_a100
+refit_last_epoch: true
+encoder:
+  epochs: 10

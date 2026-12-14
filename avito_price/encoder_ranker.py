@@ -126,9 +126,13 @@ def fit_ranker(tokenizer, examples, config, seed, device, on_epoch=None):
 
 
 def score_ranker(ranker, tokenizer, dialogues, groups, config, device):
+    sequence_groups = [encode_dialogue_candidates(d, g, tokenizer, config["max_length"]) for d, g in zip(dialogues, groups)]
+    return score_encoded_groups(ranker, tokenizer, sequence_groups, config, device)
+
+
+def score_encoded_groups(ranker, tokenizer, sequence_groups, config, device):
     import torch
 
-    sequence_groups = [encode_dialogue_candidates(d, g, tokenizer, config["max_length"]) for d, g in zip(dialogues, groups)]
     sequences = [sequence for group in sequence_groups for sequence in group]
     scores = []
     ranker.eval()
@@ -141,7 +145,7 @@ def score_ranker(ranker, tokenizer, dialogues, groups, config, device):
             scores.extend(logits.float().softmax(dim=-1)[:, 1].cpu().tolist())
     grouped = []
     offset = 0
-    for group in groups:
+    for group in sequence_groups:
         grouped.append(scores[offset:offset + len(group)])
         offset += len(group)
     return grouped

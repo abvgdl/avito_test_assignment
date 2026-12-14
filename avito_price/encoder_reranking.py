@@ -16,7 +16,10 @@ from .candidates import generate
 from .data import NONE, VERTICALS, load_dialogues, write_csv, write_submission
 from .encoder_audit import compare_decisions
 from .encoder_diagnostics import POLICY, diagnose_split, read_csv_member, score_decision
-from .encoder_ranker import competitive_examples, encode_dialogue_candidates, fit_ranker, load_tokenizer, score_ranker, select_device
+from .encoder_ranker import (
+    competitive_examples, encode_dialogue_candidates, fit_ranker, load_tokenizer,
+    score_encoded_groups, score_ranker, select_device,
+)
 from .dialogue_presence import dialogue_probabilities
 from .metrics import exact_macro_f1, ranking_metrics
 from .ranking import rank
@@ -159,21 +162,33 @@ def run_evaluation(config):
         training_examples = len(examples)
         calibration_dialogues = [train[i] for i in calibration]
         calibration_groups = [train_groups[i] for i in calibration]
+        calibration_sequences = [
+            encode_dialogue_candidates(dialogue, candidates, tokenizer, settings["max_length"])
+            for dialogue, candidates in zip(calibration_dialogues, calibration_groups)
+        ]
         calibration_rows = [oof[i] for i in calibration]
         base_top = saved_top(calibration_rows)
         calibration_epochs = []
-        selected_epoch, selected_top, best_correct = None, None, -1
+        selected_epoch, selected_top, best_epoch, best_correct = None, None, None, -1
+        refit_last_epoch = config["refit_last_epoch"]
 
         def evaluate_epoch(epoch, model, loss):
-            nonlocal selected_epoch, selected_top, best_correct
-            scores = score_ranker(model, tokenizer, calibration_dialogues, calibration_groups, settings, device)
+            nonlocal selected_epoch, selected_top, best_epoch, best_correct
+            scores = score_encoded_groups(model, tokenizer, calibration_sequences, settings, device)
             tops = top_scores(rank(calibration_groups, scores))
             changes = ranking_changes(calibration_dialogues, calibration_groups, base_top, tops)
             calibration_epochs.append({"epoch": epoch, "train_loss": loss, "top1": changes})
             overall = changes["overall"]
-            if overall.get("encoder_top_exact", 0) > best_correct:
+            correct = overall.get("encoder_top_exact", 0)
+            improved = correct > best_correct
+            if improved:
+                best_epoch, best_correct = epoch, correct
+            if improved or refit_last_epoch:
                 selected_epoch, selected_top = epoch, tops
-                best_correct = overall.get("encoder_top_exact", 0)
+            temporary = output / "calibration_epochs.json.tmp"
+            write_json(temporary, {"best_top1_epoch": best_epoch, "selected_epoch": selected_epoch,
+                                   "epochs": calibration_epochs})
+            temporary.replace(output / "calibration_epochs.json")
             print(f"Held-out train fold top-1 at epoch {epoch}: {overall}", flush=True)
 
         select_epoch = config["select_epoch_on_fold"]
@@ -187,7 +202,6 @@ def run_evaluation(config):
         cutoff, grid = calibrate(calibration_dialogues, base_top, selected_top, probabilities, thresholds(config["decision"]))
         cutoffs = {"baseline_original": base_cutoff, **cutoff}
         write_json(output / "thresholds.json", cutoffs)
-        write_json(output / "calibration_epochs.json", {"selected_epoch": selected_epoch, "epochs": calibration_epochs})
         write_csv(output / "threshold_grid.csv", ("threshold", "catboost_macro_f1", "encoder_macro_f1"), grid)
         timings["fit_and_calibrate"] = perf_counter() - at
         print(f"Epoch {selected_epoch} and thresholds locked on train fold {config['calibration_fold']}: {cutoff}", flush=True)
@@ -233,7 +247,8 @@ def run_evaluation(config):
         "model_parameters": sum(parameter.numel() for parameter in ranker.parameters()),
         "versions": {**package_versions(), "torch": version("torch"), "transformers": version("transformers")},
         "selected_policy": selected,
-        "selected_epoch": selected_epoch, "calibration_epoch_top1": calibration_epochs, "thresholds": cutoffs,
+        "best_top1_epoch": best_epoch, "selected_epoch": selected_epoch,
+        "calibration_epoch_top1": calibration_epochs, "thresholds": cutoffs,
         "calibration_dialogues": len(calibration), "calibration_fit_candidates": training_examples,
         "full_fit_candidates": len(examples), "loss": {"calibration_fit": calibration_losses, "full_fit": losses},
         "coverage": validation["diagnostic"], "ranking_changes": changes,
