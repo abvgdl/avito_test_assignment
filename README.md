@@ -82,6 +82,27 @@ python -m avito_price.encoder_diagnostics --plain
 
 Команда проверяет SHA-256 `train.csv` и `val.csv` и воспроизводит ответы при пороге 0,095 по сохранённым скорам. В `runs/encoder/diagnosis/` сохраняются полный рейтинг кандидатов на `val`, метрики, конфиг и повторно обученный чекпойнт `dialogue_presence`. На отложенных фолдах `train` больше всего ошибок возникло при решении о выдаче цены. По результатам этой диагностики обучение энкодера пропущено.
 
+### Отдельный эксперимент с ранжировщиком RuBERT-tiny2
+
+Для запуска в JupyterLab нужен доступный CUDA-драйвер и PyTorch с CUDA. Установите зависимости в окружение выбранного ядра. Архивы `dialogue_presence_evaluation.zip` и `services_evaluation.zip` должны находиться в `runs/encoder/reference/`.
+
+```bash
+python -m pip install -r requirements-encoder.txt
+nvidia-smi -L
+python -m avito_price.encoder_reranking --config-name encoder_reranking_a100
+```
+
+Профиль A100 использует 256 токенов, батч 32 и три эпохи. На поддерживаемых CUDA-устройствах включается BF16. Модель учится на диалогах с точной ценой и конкурирующими кандидатами. Для каждого примера роли и границы текущего кандидата отмечены отдельными токенами. Списки кандидатов на `val.csv` сверяются с этапом 2. До чтения `val.csv` пороги произведения скоров подбираются на фолде 0 из архивных `train`-прогнозов. На `val` сравниваются CatBoost с исходным порогом, CatBoost с переподобранным порогом и RuBERT-tiny2 с теми же вероятностями `dialogue_presence`.
+
+В `runs/encoder/reranking_a100/` сохраняются веса, токенизатор, пороги, время, макро-F1, F1 вертикалей и полные ранжирования. `selected_policy` в `metrics.json` показывает выбранный вариант. При выборе `encoder` можно сформировать и проверить `answer.csv` из сохранённых моделей:
+
+```bash
+python -m avito_price.encoder_diagnostics
+python -m avito_price.encoder_reranking --config-name encoder_reranking_a100 \
+  phase=submission evaluation_run=runs/encoder/reranking_a100 \
+  output_dir=runs/encoder/reranking_stepik
+```
+
 ## Метрики
 
 | Что проверяем | Метрика |
