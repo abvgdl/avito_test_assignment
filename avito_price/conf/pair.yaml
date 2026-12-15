@@ -68,3 +68,4 @@ hydra:
   output_subdir: null
   job:
     chdir: false
+refit_cat: true
