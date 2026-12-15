@@ -1,0 +1,35 @@
+defaults:
+  - encoder_reranking_e5_10_a100
+  - _self_
+
+phase: baseline
+output_dir: runs/decoder/e5_llm
+data:
+  test: data/test.csv
+reference:
+  e5_report: runs/encoder/reference/encoder_reranking_e5_10_a100_eb4a8fc1_report.zip
+  e5_checkpoint: runs/encoder/reranking_e5_10_a100/checkpoint
+  test_gate: runs/decoder/reference/test_catboost_gate.csv
+  test_gate_manifest: runs/decoder/reference/test_catboost_gate.json
+train_fold: 0
+initial_k: 8
+max_coverage_loss: 0.005
+pilot_per_vertical: 60
+smoke_rows: 8
+bootstrap_replicates: 10000
+cascade_margins: [0.02, 0.05, 0.10, 0.20, 0.40, 1.0]
+cascade_tolerance: 0.002
+provenance_git_sha: null
+decoder:
+  name: qwen
+  model: Qwen/Qwen3.5-9B
+  revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+  multimodal: true
+  max_input_tokens: 8192
+  max_new_tokens: 96
+  max_vram_gib: 20
+demos:
+  - {row_id: 5866, message: 3, role: "Покупатель повысил собственное предложение со 120 до 130"}
+  - {row_id: 7155, message: 4, role: "Уточнение тарифа переходит в собственное предложение за монтаж"}
+  - {row_id: 9453, message: 1, role: "Покупатель предложил 500₽ и отверг 1400₽ как дорогую цену"}
+  - {row_id: 1573, message: 4, role: "7000₽ за товар, отдельная плата за доставку указана позже"}

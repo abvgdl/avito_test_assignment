@@ -1,0 +1,9 @@
+defaults:
+  - llm_decoder
+  - _self_
+
+decoder:
+  name: tlite
+  model: t-tech/T-lite-it-2.1
+  revision: d125c970c553de58fcee3c937d5e4867d4a448d8
+  multimodal: false
