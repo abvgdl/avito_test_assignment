@@ -1,9 +1,13 @@
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from avito_price.data import Dialogue, Message, NONE
+from avito_price.decoder_backend import decoder_source
 from avito_price.decoder_data import choose_k, read_jsonl, record, resume_response_cache
 from avito_price.decoder_metrics import cascade_answers, compare
 from avito_price.decoder_prompt import build_prompt, parse_response
@@ -56,6 +60,30 @@ class DecoderExperimentTest(unittest.TestCase):
                     resume_response_cache(stream)
             self.assertEqual(path.read_bytes(), raw)
             self.assertEqual(list(path.parent.glob("*.incomplete-*")), [])
+
+    def test_persistent_decoder_snapshot_downloads_missing_shards_once(self):
+        model, revision = "test/decoder", "pinned-revision"
+        with TemporaryDirectory() as output, patch.dict(os.environ, {"AVITO_DECODER_HUB_CACHE": output}):
+            cache = Path(output).resolve()
+            snapshot = cache / "models--test--decoder" / "snapshots" / revision
+            snapshot.mkdir(parents=True)
+            for name in ("config.json", "tokenizer_config.json", "tokenizer.json"):
+                (snapshot / name).write_text("{}", encoding="utf-8")
+            index = {"weight_map": {"parameter": "model-00001-of-00001.safetensors"}}
+            (snapshot / "model.safetensors.index.json").write_text(json.dumps(index), encoding="utf-8")
+            shard = snapshot / "model-00001-of-00001.safetensors"
+
+            def finish_download(**_):
+                shard.write_bytes(b"shard")
+                return str(snapshot)
+
+            download = Mock(side_effect=finish_download)
+            with patch.dict("sys.modules", {"huggingface_hub": SimpleNamespace(snapshot_download=download)}):
+                self.assertEqual(decoder_source(model, revision), (str(snapshot), {"local_files_only": True}))
+                self.assertEqual(decoder_source(model, revision), (str(snapshot), {"local_files_only": True}))
+                download.assert_called_once()
+                self.assertEqual(download.call_args.kwargs["cache_dir"], cache)
+                self.assertEqual(download.call_args.kwargs["revision"], revision)
 
     def test_fallback_frozen_none_coverage_and_cascade(self):
         valid = record(self.dialogue, self.choices, True, 0.5)

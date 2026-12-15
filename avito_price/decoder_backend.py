@@ -1,6 +1,40 @@
+import json
 import os
 from importlib.metadata import version
+from pathlib import Path
 from time import perf_counter
+
+
+def missing_snapshot_files(snapshot):
+    required = {"config.json", "tokenizer_config.json", "tokenizer.json"}
+    index = snapshot / "model.safetensors.index.json"
+    if index.is_file():
+        required.update(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+    else:
+        required.add("model.safetensors")
+    return sorted(name for name in required if not (snapshot / name).is_file() or not (snapshot / name).stat().st_size)
+
+
+def decoder_source(model_id, revision):
+    cache_dir = os.environ.get("AVITO_DECODER_HUB_CACHE")
+    if not cache_dir:
+        return model_id, {"revision": revision}
+
+    from huggingface_hub import snapshot_download
+
+    cache = Path(cache_dir).expanduser().resolve()
+    snapshot = cache / f"models--{model_id.replace('/', '--')}" / "snapshots" / revision
+    if missing_snapshot_files(snapshot):
+        print(f"Downloading {model_id}@{revision} to {cache}", flush=True)
+        snapshot = Path(snapshot_download(
+            repo_id=model_id, revision=revision, cache_dir=cache, max_workers=2,
+            allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja"],
+        ))
+    missing = missing_snapshot_files(snapshot)
+    if missing:
+        raise FileNotFoundError(f"Incomplete checkpoint in {snapshot}: {', '.join(missing)}")
+    print(f"Loading complete {model_id}@{revision} from {snapshot}", flush=True)
+    return str(snapshot), {"local_files_only": True}
 
 
 class CudaDecoder:
@@ -20,13 +54,13 @@ class CudaDecoder:
         total_bytes = torch.cuda.get_device_properties(self.device).total_memory
         torch.cuda.set_per_process_memory_fraction(min(1.0, settings["max_vram_gib"] * 1024**3 / total_bytes), self.device)
         torch.cuda.reset_peak_memory_stats(self.device)
+        source, load_options = decoder_source(settings["model"], settings["revision"])
         started = perf_counter()
-        model_id, revision = settings["model"], settings["revision"]
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision, trust_remote_code=False)
+        self.tokenizer = AutoTokenizer.from_pretrained(source, trust_remote_code=False, **load_options)
         factory = AutoModelForImageTextToText if settings["multimodal"] else AutoModelForCausalLM
         quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                                    bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=self.dtype)
-        self.model = factory.from_pretrained(model_id, revision=revision, trust_remote_code=False,
+        self.model = factory.from_pretrained(source, trust_remote_code=False, **load_options,
                                              device_map={"": 0}, dtype=self.dtype, quantization_config=quant,
                                              use_safetensors=True).eval()
         if not self.model.is_loaded_in_4bit:
