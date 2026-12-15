@@ -61,6 +61,8 @@ def score(root, folder, name, cfg, train, ds, pool):
             logits = model(input_ids=batch.input_ids,attention_mask=batch.attention_mask,
                            use_cache=False,logits_to_keep=1).logits[:,-1].float()
             return [z[ids].tolist() for z,(_,ids) in zip(logits,rows)]
+        if checked == 'single':
+            return [infer([x])[0] for x in items]
         z = infer(items)
         if not checked and len(items)>1:
             j = len(items)-1

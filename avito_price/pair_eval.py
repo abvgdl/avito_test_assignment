@@ -39,6 +39,12 @@ def search(ds,pool):
     new = [i for i,d in enumerate(ds) if d.target in orders['G2'][i] and d.target not in orders['G0'][i]]
     result['new'] = dict(found=len(new),kept=sum(ds[i].target in orders['G3'][i] for i in new),
                          first=sum(ds[i].target in orders['G2'][i][:1] for i in new))
+    for name,seqs in orders.items():
+        result[name]['changes_vs_e5'] = dict(
+            fixed=sum(d.target!=NONE and d.target not in a[:1] and d.target in b[:1] for d,a,b in zip(ds,orders['G0'],seqs)),
+            broken=sum(d.target!=NONE and d.target in a[:1] and d.target not in b[:1] for d,a,b in zip(ds,orders['G0'],seqs)))
+    result['new']['reserve_one_kept'] = sum(ds[i].target in list(dict.fromkeys(
+        orders['G1'][i][:1]+orders['G2'][i]))[:8] for i in new)
     return result
 
 

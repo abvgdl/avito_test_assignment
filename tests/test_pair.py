@@ -59,3 +59,16 @@ class TestPair(unittest.TestCase):
             p=dist([a,b],[.5,.5],method)
             self.assertAlmostEqual(p.sum(),1)
             self.assertEqual(p[0,2],0)
+
+    def test_single_decoder_submission(self):
+        from avito_price.pair import compare
+        from avito_price.pair_io import save
+        folder = None
+        cfg = dict(threshold=.105, qwen=dict(enabled=True),tlite=dict(enabled=True),shots=['zero'],
+                   variant='fast',refit_cat=False,qa=dict(enabled=False),cat=True,e5=True,presence=True)
+        row = dict(id='1',v='Goods',p=.9,opts=['NONE','50'],target=None,rawcat=['50'],cat=['50'],
+                   pool=[dict(text='50',e5_score=.8,catboost_score=.9)],regex=['50'],emit=True,gate=.6,cloud=None)
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            save(folder/'qwen_zero.json',[dict(id='1',options=row['opts'],p=[.1,.9],logits=[[0,1]])])
+            self.assertEqual(compare(folder,cfg,[],[],[row],'qwen_zero'),['50'])

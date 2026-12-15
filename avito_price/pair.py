@@ -64,6 +64,8 @@ def direct(ds,root):
 def compare(folder,cfg,ds,train,pool,selection=None):
     from .pair_mix import experiment,refit_cat
     pred = policies(pool,cfg)
+    if selection:
+        cfg = {**cfg, **{m:{**cfg[m],'enabled':(m in selection)} for m in ['qwen','tlite']}}
     if selection in pred:
         return pred[selection]
     if cfg['refit_cat'] and selection in (None,'refit'):
@@ -124,8 +126,12 @@ def run(c):
         origin=read(root/'val'/variant/'config.json')['config']
         if config!={k:v for k,v in origin.items() if k not in ('phase','split','root','variant')}:
             raise RuntimeError('Test configuration differs from validation')
+    if phase in ('qwen','tlite') and (folder/f'{phase}_ok.json').exists():
+        if all((folder/f'{phase}_{s}.json').exists() for s in c['shots']):
+            print('Cached',phase,split,variant)
+            return
     if phase=='qa':
-        if variant!='full' or not c['qa']['enabled']:
+        if variant!='full' or not c['qa']['enabled'] or (folder/'qa.json').exists():
             return
         from .pair_qa import qa
         save(folder/'qa.json',qa(ds,train,root,c))
@@ -148,6 +154,7 @@ def run(c):
                 return
             from .pair_llm import score
             score(root,folder,phase,c,train,ds,pool)
+            save(folder/f'{phase}_ok.json',dict(stamp=stamp))
         elif phase=='evaluate':
             if split=='smoke':
                 from .pair_mix import sources
