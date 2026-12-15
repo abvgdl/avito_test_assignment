@@ -7,6 +7,7 @@
 | 1 | `extended` + CatBoost с контекстом продавца | **0,7630 macro-F1** на `val.csv` | `answer.csv` |
 | 2 | `services_context` + `dialogue_presence` | **0,77879 macro-F1** на `val.csv` | `runs/dialogue_presence/stepik/answer.csv` |
 | 3 | E5-small + локальный CatBoost × `dialogue_presence` | **0,78874 macro-F1** на Stepik | `runs/encoder/e5_hybrid_f51c3b74/stepik/answer.csv` |
+| 4 | E5-small + B_validator, порог 0,36 | **0,82300 macro-F1** на Stepik | `runs/stage4/stage4_v1/B_stepik/answer.csv` на постоянном томе |
 
 ## Этап 1. Генерация кандидатов и CatBoost
 
