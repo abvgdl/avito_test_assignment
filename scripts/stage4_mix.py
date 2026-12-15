@@ -11,7 +11,7 @@ from avito_price.metrics import exact_macro_f1
 from avito_price.pair_eval import bootstrap
 
 
-def main(root):
+def main(root, submit=None):
     with zipfile.ZipFile(root/'runs/stage4_received/stage4_report.zip') as z:
         p,o,b=[json.loads(z.read(n+'.json')) for n in ('predictions','oof','B_validator_done')]
     with zipfile.ZipFile(root/'runs/delivery/stage4_inputs.zip') as z:
@@ -72,6 +72,8 @@ def main(root):
         print(tag,round(stats['macro_f1'],6),[round(x['f1'],5) for x in stats['by_vertical'].values()],
               stats['all'],stats['Services'],stats['ci_vs_B'])
     print('cal',len(cal),'max diff',diff,cuts)
+    if submit is not None:
+        return submit(root,meta,features,cuts['BC_vertical'],results)
     out=root/'runs/stage4_received/stage4_mix.json'
     out.write_text(json.dumps(dict(metrics=results,thresholds=cuts,calibration_size=len(cal),max_diff=diff,
                                    ids=p['chat_id'],predictions=predictions),ensure_ascii=False))
