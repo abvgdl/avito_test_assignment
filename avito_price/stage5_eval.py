@@ -125,3 +125,8 @@ def compare_k(folder,ds,rows,idx,name,values):
 def frozen(folder,ds,rows,idx):
     values={i:[o['b'] for o in rows[i]['options']] for i in idx['cal']+idx['val']}
     compare_k(folder,ds,rows,idx,'frozen',values)
+    # Hold the top-3 scoring rule and threshold fixed to isolate the effect of additional candidates.
+    matched=read(folder/'frozen_3_metrics.json')
+    rule={**matched['rule'],'k':1}
+    ranks={i:best(rows[i],values[i],rule) for i in values}
+    evaluate(folder,ds,rows,idx,'frozen_1_blend',ranks,rule,matched['threshold'])
