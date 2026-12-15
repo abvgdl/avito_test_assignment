@@ -107,6 +107,9 @@ def features(pool,ps,raw,names,mask):
 
 
 def combos(ps):
+    if len(ps)>1 and not any('_' in n for n in ps):
+        yield tuple(ps)
+        return
     for shot in ('zero','few'):
         names = [name for name in ps if name.endswith('_'+shot)]
         if not names:

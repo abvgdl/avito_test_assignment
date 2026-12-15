@@ -97,7 +97,8 @@ def qa(ds, train, root, config):
     tok = RobertaTokenizerFast.from_pretrained(cfg['model'],revision=cfg['revision'])
     torch.manual_seed(config['seed'])
     net = RobertaForQuestionAnswering.from_pretrained(cfg['model'],revision=cfg['revision']).cuda()
-    if not store.read('complete.json'):
+    smoke = config['split']=='smoke'
+    if not smoke and not store.read('complete.json'):
         from collections import Counter
         fit, dev, status = [],[],Counter()
         for d in tqdm(train,desc='QA offsets'):
@@ -168,7 +169,8 @@ def qa(ds, train, root, config):
                              step=(epoch+1)*n,best=best,micro=micro,rng=torch.cuda.get_rng_state()),p))
         store.save_json('complete.json',dict(best=best,sha=digest(store.root/'best.pt')))
         del opt
-    net.load_state_dict(torch.load(store.root/'best.pt',map_location='cpu',weights_only=True))
+    if not smoke:
+        net.load_state_dict(torch.load(store.root/'best.pt',map_location='cpu',weights_only=True))
     net.eval()
     records = [windows(d,tok,cfg)[0] for d in ds]
     tasks = [(r[0],len(r[0]),r) for rows in records for r in rows]
@@ -178,5 +180,5 @@ def qa(ds, train, root, config):
             out = net(**tensor(tok,rows))
         return [[a[:len(r[0])].float().tolist(),b[:len(r[0])].float().tolist()]
                 for r,a,b in zip(rows,out.start_logits,out.end_logits)]
-    scores = iter(batches(root/'qa.db',store.read('complete.json'),tasks,config['batch'],forward))
+    scores = iter(batches(root/'qa.db','smoke' if smoke else store.read('complete.json'),tasks,config['batch'],forward))
     return [decode(d,rows,[next(scores) for _ in rows],cfg) for d,rows in zip(ds,records)]

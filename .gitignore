@@ -6,3 +6,6 @@
 __pycache__/
 *.py[cod]
 .DS_Store
+/pair.log
+/pair_inputs.zip
+/encoder_checkpoint.zip
