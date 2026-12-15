@@ -4,6 +4,7 @@ import math
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
+from time import perf_counter
 from zipfile import ZipFile
 
 import yaml
@@ -52,6 +53,15 @@ def locked_inputs(config, root, split):
     return dialogues, rows, demos, lock
 
 
+def should_decode(row, k, cascade):
+    if not row["emit"]:
+        return False
+    if cascade is None:
+        return True
+    margin = score_margin(row, k)
+    return margin is not None and margin <= cascade
+
+
 def decode_mode(decoder, dialogues, rows, demos, lock, mode, output, cascade=None):
     import fcntl
 
@@ -74,14 +84,20 @@ def decode_mode(decoder, dialogues, rows, demos, lock, mode, output, cascade=Non
         prior = {item["row_id"]: item for item in records}
         if len(prior) != len(records) or not prior.keys() <= {row["row_id"] for row in rows}:
             raise ValueError(f"Repeated or unknown row IDs in {cache}")
+        requested = {row["row_id"] for row in rows if should_decode(row, k, cascade)}
+        cached_requests = len(requested & prior.keys())
+        print(f"{mode}: {len(prior)}/{len(rows)} cached rows, "
+              f"{cached_requests}/{len(requested)} decoder requests already saved", flush=True)
+        new_requests = 0
+        started = last_report = perf_counter()
         for dialogue, row in zip(dialogues, rows):
             if dialogue.row_id in prior:
                 outputs.append(prior[dialogue.row_id])
                 continue
             choices = row["candidates"][:k]
-            margin = score_margin(row, k)
             item = {"row_id": dialogue.row_id, "prediction": row["baseline"], "status": "gated_none"}
-            if row["emit"] and (cascade is None or margin is not None and margin <= cascade):
+            called = dialogue.row_id in requested
+            if called:
                 prompt = build_prompt(dialogue, choices, demos, mode)
                 generated = decoder.generate(prompt)
                 item.update({**generated, **decoder.memory(), "prompt": prompt})
@@ -94,6 +110,18 @@ def decode_mode(decoder, dialogues, rows, demos, lock, mode, output, cascade=Non
             stream.write((json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8"))
             stream.flush()
             outputs.append(item)
+            if called:
+                new_requests += 1
+                now = perf_counter()
+                if new_requests == 1 or now - last_report >= 30:
+                    done = cached_requests + new_requests
+                    message = f"{mode}: {done}/{len(requested)} decoder requests complete"
+                    if new_requests >= 10:
+                        minutes_left = (now - started) / new_requests * (len(requested) - done) / 60
+                        message += f", about {minutes_left:.1f} min left in this mode"
+                    print(message, flush=True)
+                    last_report = now
+    print(f"{mode}: saved all {len(outputs)} rows to {cache}", flush=True)
     return outputs
 
 
@@ -106,6 +134,7 @@ def evaluate(config, root, split):
     )):
         raise ValueError("The pilot was modified after model selection")
     folder = root / split / settings["name"]
+    print(f"{split}: loading {settings['model']} for {len(rows)} rows", flush=True)
     decoder = CudaDecoder(settings)
     results = {}
     modes = {}
@@ -113,6 +142,7 @@ def evaluate(config, root, split):
         decoder.begin_mode()
         answers = decode_mode(decoder, dialogues, rows, demos, data_lock, mode, folder / mode)
         modes[mode] = answers
+        print(f"{split}/{mode}: computing metrics and bootstrap interval", flush=True)
         report = compare(dialogues, rows, answers, data_lock["k"], config["bootstrap_replicates"], config["seed"])
         report["decoding_seconds"] = sum(item.get("seconds", 0) for item in answers)
         for key, peak in decoder.memory().items():
@@ -145,6 +175,7 @@ def evaluate(config, root, split):
                       "coverage": coverage(rows, data_lock["k"]), "git_sha": git_sha(config["provenance_git_sha"])})
     if selection is not None:
         write_json(root / "validation_selection.json", {**selection, "metrics_sha256": sha256(path)})
+    print(f"{split}: saved metrics to {path}", flush=True)
     return {mode: report["decoder"]["macro_f1"] for mode, report in results.items()}
 
 
