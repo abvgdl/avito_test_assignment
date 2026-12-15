@@ -152,6 +152,35 @@ python -m avito_price.encoder_reranking --config-name encoder_reranking_e5_10_a1
 
 `calibration_epochs.json` обновляется после каждой эпохи на отложенном фолде. В итоговых метриках `best_top1_epoch` показывает максимум на этом фолде, а `selected_epoch` — длительность обучения на всём `train`. Параметр `refit_last_epoch=false` позволяет обучить итоговую модель до лучшей эпохи, как в прежнем прогоне Tiny2 с выбором эпохи.
 
+### E5-small с LLM-декодером
+
+Положите отчёт `encoder_reranking_e5_10_a100_eb4a8fc1_report.zip` и архив `dialogue_presence_evaluation.zip` в `runs/encoder/reference/`. Путь к каждому архиву можно задать через `reference.e5_report` и `reference.presence`. Для продолжения между сессиями JupyterLab задайте один корневой `output_dir` внутри `persistent_volume` или `persistnet_volume` на всех шагах.
+
+```bash
+python -m avito_price.llm_decoder phase=baseline
+python -m avito_price.llm_decoder phase=prepare_pilot
+```
+
+Первый шаг проверяет координаты кандидатов и заново считает 0,8138 macro-F1. Второй обучает E5 на фолдах 1–4 и получает его скоры для фолда 0. В пилоте 240 диалогов, по 60 на вертикаль. В каждой вертикали по 30 диалогов с выдачей цены и 30 с `NONE`. Для выбора `K` измеряется потеря покрытия на всём фолде 0. `K` начинается с 8 и увеличивается, если потери в любой вертикали превышают 0,5 процентного пункта относительно полного списка. Четыре демонстрации берутся из других фолдов и фиксируются для обоих декодеров и режимов.
+
+Для запуска декодеров используйте окружение с поддержкой CUDA в PyTorch и установите `requirements-decoder.txt`. Для Qwen3.5 требуется версия Transformers с поддержкой его архитектуры. Профили используют NF4 с двойной квантизацией через bitsandbytes, лимит 20 ГиБ и один диалог на вызов. Скачивание исходных весов требует места на диске. Открывайте один процесс декодера за раз.
+
+```bash
+python -m pip install -r requirements-decoder.txt
+python -m avito_price.llm_decoder phase=smoke
+python -m avito_price.llm_decoder phase=pilot
+python -m avito_price.llm_decoder --config-name llm_decoder_tlite phase=smoke
+python -m avito_price.llm_decoder --config-name llm_decoder_tlite phase=pilot
+python -m avito_price.llm_decoder phase=select
+python -m avito_price.llm_decoder phase=val
+```
+
+`smoke` прогоняет восемь длинных диалогов с выдачей цены в обоих режимах. `metrics.json` содержит время, пиковую память, выделенную и зарезервированную PyTorch, и версию зависимостей. `responses.jsonl` сохраняет переданные сообщения промпта, ответ модели и разобранный ID. Результаты дозаписываются при повторном запуске с той же конфигурацией. Thinking выключен в chat template, генерация детерминированная. При ошибке формата, ID или превышении лимита контекста остаётся точный фрагмент E5. При фиксированном решении `NONE` модель не вызывается.
+
+В `selection.json` сохраняются модель и правило каскада, выбранные только на пилоте. `phase=val` оценивает оба промпта выбранной модели. Для каскада подбирается верхняя граница разницы скоров первых двух различных текстов кандидатов. Вызовы и F1 каскада на `val` пересчитываются по уже сохранённым ответам полного декодера. Время такого прогона оценивается по времени вызовов, которые оставил бы каскад. Интервалы прироста macro-F1 строятся на 10 000 парных перевыборках по вертикалям.
+
+`phase=submission` допускается после положительного прироста на `val`. Укажите `reference.e5_checkpoint` с весами и токенизатором E5 и подготовьте `reference.test_gate` из исходного CatBoost × `dialogue_presence`. CSV имеет столбцы `chat_id,decision_score`, строки совпадают с порядком `test.csv`, а пустой `decision_score` означает отсутствие кандидатов. `reference.test_gate_manifest` содержит `baseline_source_sha`, `test_sha256`, `gate_sha256` и `threshold` 0,105. Перед инференсом сверяется порядок кандидатов E5 на `val`. `answer.csv` записывается в `submission/` и проверяется на точное вхождение фрагментов в сообщения покупателя.
+
 ## Метрики
 
 | Что проверяем | Метрика |
