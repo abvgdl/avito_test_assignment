@@ -7,6 +7,7 @@ import random
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
 
 from .data import NONE, VERTICALS, load_dialogues
@@ -36,7 +37,37 @@ def read_json(path):
 
 
 def read_jsonl(path):
-    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
+    with Path(path).open("rb") as stream:
+        return [json.loads(line) for line in stream]
+
+
+def resume_response_cache(stream):
+    """Repair the last append while the caller holds the cache's exclusive lock."""
+    stream.seek(0)
+    records = []
+    while True:
+        offset = stream.tell()
+        line = stream.readline()
+        if not line:
+            break
+        try:
+            item = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            if line.endswith(b"\n"):
+                raise ValueError(f"Invalid complete record in {stream.name}, line {len(records) + 1}") from error
+            path = Path(stream.name)
+            with NamedTemporaryFile(dir=path.parent, prefix=path.name + ".incomplete-", delete=False) as backup:
+                backup.write(line)
+            stream.truncate(offset)
+            print(f"Resuming {path}: kept {len(records)} records, saved incomplete tail in {backup.name}", flush=True)
+            break
+        if not isinstance(item, dict) or type(item.get("row_id")) is not int:
+            raise ValueError(f"Unexpected response record in {stream.name}, line {len(records) + 1}")
+        records.append(item)
+        if not line.endswith(b"\n"):
+            stream.write(b"\n")
+    stream.seek(0, 2)
+    return records
 
 
 def write_jsonl(path, rows):

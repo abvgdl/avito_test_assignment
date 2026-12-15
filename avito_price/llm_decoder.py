@@ -12,7 +12,8 @@ from .candidates import generate
 from .data import load_dialogues, write_submission
 from .decoder_backend import CudaDecoder
 from .decoder_data import (
-    check_identities, coverage, read_json, read_jsonl, record, sha256, span, write_json, write_jsonl,
+    check_identities, coverage, read_json, read_jsonl, record, resume_response_cache, sha256, span,
+    write_json, write_jsonl,
 )
 from .decoder_metrics import cascade_answers, choose_cascade, compare, score_margin
 from .decoder_prepare import fit_fold, freeze_control
@@ -52,18 +53,27 @@ def locked_inputs(config, root, split):
 
 
 def decode_mode(decoder, dialogues, rows, demos, lock, mode, output, cascade=None):
+    import fcntl
+
     output.mkdir(parents=True, exist_ok=True)
     k = lock["k"]
     signature = {**lock, "mode": mode, "task": TASK, "format": FORMAT[mode], "model": decoder.settings,
                  "thinking": False, "do_sample": False, "cascade": cascade}
     lockfile = output / "config.json"
     cache = output / "responses.jsonl"
-    if lockfile.exists() and read_json(lockfile) != signature:
-        raise ValueError("Use a different output directory for changed prompts, candidates or model settings")
-    write_json(lockfile, signature)
-    prior = {item["row_id"]: item for item in read_jsonl(cache)} if cache.is_file() else {}
     outputs = []
-    with cache.open("a", encoding="utf-8") as stream:
+    with cache.open("a+b") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(f"Another decoder is writing to {cache}") from error
+        if lockfile.exists() and read_json(lockfile) != signature:
+            raise ValueError("Use a different output directory for changed prompts, candidates or model settings")
+        write_json(lockfile, signature)
+        records = resume_response_cache(stream)
+        prior = {item["row_id"]: item for item in records}
+        if len(prior) != len(records) or not prior.keys() <= {row["row_id"] for row in rows}:
+            raise ValueError(f"Repeated or unknown row IDs in {cache}")
         for dialogue, row in zip(dialogues, rows):
             if dialogue.row_id in prior:
                 outputs.append(prior[dialogue.row_id])
@@ -81,7 +91,7 @@ def decode_mode(decoder, dialogues, rows, demos, lock, mode, output, cascade=Non
                                  "prediction": exact_choice(row, selected)})
             elif row["emit"]:
                 item["status"] = "cascade_bypass"
-            stream.write(json.dumps(item, ensure_ascii=False) + "\n")
+            stream.write((json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8"))
             stream.flush()
             outputs.append(item)
     return outputs

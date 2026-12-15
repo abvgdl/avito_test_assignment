@@ -1,9 +1,10 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from avito_price.data import Dialogue, Message, NONE
-from avito_price.decoder_data import choose_k, record
+from avito_price.decoder_data import choose_k, read_jsonl, record, resume_response_cache
 from avito_price.decoder_metrics import cascade_answers, compare
 from avito_price.decoder_prompt import build_prompt, parse_response
 from avito_price.llm_decoder import decode_mode
@@ -34,6 +35,28 @@ class DecoderExperimentTest(unittest.TestCase):
         self.assertIn('2. BUYER "500 дорого, могу 300"', direct[-1]["content"])
         self.assertIn('2. Реплика 2, фрагмент "300"', direct[-1]["content"])
 
+    def test_complete_record_without_final_newline(self):
+        with TemporaryDirectory() as output:
+            path = Path(output) / "responses.jsonl"
+            item = {"row_id": 0, "response": "первая\u2028вторая\u0085третья"}
+            raw = json.dumps(item, ensure_ascii=False).encode("utf-8")
+            path.write_bytes(raw)
+            self.assertEqual(read_jsonl(path), [item])
+            with path.open("a+b") as stream:
+                self.assertEqual(resume_response_cache(stream), [item])
+            self.assertEqual(path.read_bytes(), raw + b"\n")
+
+    def test_corrupt_terminated_record_is_preserved(self):
+        with TemporaryDirectory() as output:
+            path = Path(output) / "responses.jsonl"
+            raw = b'{"row_id": 0}\n{"row_id": 1,\n{"row_id": 2}\n'
+            path.write_bytes(raw)
+            with path.open("a+b") as stream:
+                with self.assertRaisesRegex(ValueError, "line 2"):
+                    resume_response_cache(stream)
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertEqual(list(path.parent.glob("*.incomplete-*")), [])
+
     def test_fallback_frozen_none_coverage_and_cascade(self):
         valid = record(self.dialogue, self.choices, True, 0.5)
         no_price = Dialogue(1, "other", "Services", self.dialogue.messages, "300")
@@ -48,7 +71,7 @@ class DecoderExperimentTest(unittest.TestCase):
 
             def generate(self, _prompt):
                 self.calls += 1
-                return {"response": "2", "status": "generated"}
+                return {"response": "2\u2028", "status": "generated"}
 
             def memory(self):
                 return {}
@@ -58,8 +81,15 @@ class DecoderExperimentTest(unittest.TestCase):
             lock = {"k": 2, "rows_sha256": "fixture"}
             args = (mock, [self.dialogue, no_price], rows, [], lock, "direct_id", Path(output))
             answers = decode_mode(*args)
+            cache = Path(output) / "responses.jsonl"
+            first_record, _ = cache.read_bytes().split(b"\n", 1)
+            truncated = b'{"row_id": 1, "response": "\xd0'
+            cache.write_bytes(first_record + b"\n" + truncated)
             self.assertEqual(decode_mode(*args), answers)
             self.assertEqual(mock.calls, 1)
+            self.assertEqual(read_jsonl(cache), answers)
+            backups = list(cache.parent.glob("responses.jsonl.incomplete-*"))
+            self.assertEqual([backup.read_bytes() for backup in backups], [truncated])
             self.assertEqual([item["prediction"] for item in answers], ["300", NONE])
             report = compare([self.dialogue, no_price], rows, answers, 2, replicates=32)
             self.assertEqual(report["counts"]["Services"]["improved"], 1)
