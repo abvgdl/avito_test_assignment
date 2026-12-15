@@ -9,17 +9,35 @@ def sha(path):
             h.update(chunk)
     return h.hexdigest()
 
-buf=io.BytesIO()
-with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
-    for name in ['__init__','data','candidates','metrics','encoder_ranker','stage4_store','pair_io','pair_eval',
-                 'stage5','stage5_eval','stage5_train','stage5_model']:
-        path=Path(f'avito_price/{name}.py')
-        z.writestr(str(path),path.read_bytes())
-    z.writestr('launch.py',"""import transformers.utils.import_utils as utils
+import textwrap
+
+HEAD = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+COMMON = ['__init__','data','candidates','metrics','encoder_ranker','stage4_store','pair_io','pair_eval']
+
+
+def bundle(entry,modules):
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,'w') as z:
+        def write(path,data):
+            # Preserve the payload fingerprint used by already running stage5_v1 jobs.
+            info=zipfile.ZipInfo(path,(2026,12,16,0,6,26))
+            z.writestr(info,data,compress_type=zipfile.ZIP_DEFLATED)
+        for name in COMMON+modules:
+            path=Path(f'avito_price/{name}.py')
+            write(str(path),path.read_bytes())
+        write('launch.py',f"""import transformers.utils.import_utils as utils
 utils._torchvision_available = utils._torchaudio_available = utils._librosa_available = False
 import runpy
-runpy.run_module('avito_price.stage5',run_name='__main__')
+runpy.run_module('avito_price.{entry}',run_name='__main__')
 """)
+    return buf.getvalue()
+
+
+original=bundle('stage5',['stage5','stage5_eval','stage5_train','stage5_model'])
+original_sha=('11553dd305a66af305ff6d451639028a3b282b38'
+              if hashlib.sha256(original).hexdigest()=='a47dcec605865ff00f9c1422a67953337b07c001fcd878f673b380b56eb97a30'
+              else HEAD)
+search=bundle('stage5_search',['stage5_search','pair_qa','search_ner','search_eval','search_score'])
 cells=[]
 def add(s,md=False):
     cell=dict(cell_type='markdown' if md else 'code',metadata={},source=s.strip().splitlines(True))
@@ -61,7 +79,7 @@ def sha(p):
     return h.hexdigest()
 expected=%r
 git_sha=%r
-'''%(sha(sys.argv[1]),subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()))
+'''%(sha(sys.argv[1]),original_sha))
 add('''# Встроенный код. Файл ZIP содержит данные и сохранённые веса.
 source=base64.b64decode(%r)
 config.update(git=git_sha,source=hashlib.sha256(source).hexdigest(),inputs=expected)
@@ -82,7 +100,7 @@ for name,value in json.loads((inp/'manifest.json').read_text()).items():
     assert sha(inp/name)==value,name
 (folder/'unpacked.ok').touch()
 print('Входные данные и веса проверены')
-'''%base64.b64encode(buf.getvalue()).decode())
+'''%base64.b64encode(original).decode())
 add(r'''# Системный CUDA PyTorch остаётся прежним. Дополнительные пакеты устанавливаются отдельно.
 deps=volume/'runs/stage5'/('deps-4513-'+sys.implementation.cache_tag)
 logs=folder/'logs'
@@ -161,6 +179,93 @@ for name in ['stage5_report.zip','stage5_weights.zip',*submission]:
 (folder/'complete.json').write_text(json.dumps(dict(finished=time.time(),submission=submission)))
 lock.close()
 print('Этап 5 завершён')''')
+
+previous=cells
+cells=[]
+add('''# Этап 5 · независимый эксперимент с поиском цены
+По умолчанию Run All выполняет **только G0–G5**. Положите этот ноутбук и прежний stage5_inputs.zip в persistent_volume.
+Если stage5_v1 уже распаковал данные на этом томе, повторная загрузка архива не нужна.
+Нужны A100 с BF16, интернет для первой загрузки и примерно 30 ГиБ свободного места для нового эксперимента.
+После обрыва снова выполните Run All. Одновременно запускать две копии на одной GPU не следует.
+
+Для прежних пяти экспериментов укажите stage5_only. Для последовательного запуска обеих частей укажите all.
+В режиме all понадобятся место для обеих частей и исходный архив при первом запуске.''',True)
+add("""MODE = 'search_only'   # search_only, stage5_only, all
+VOLUME = None          # Автоопределение persistent_volume или persistnet_volume
+SEARCH_RUN = 'search_v1'
+assert MODE in ('search_only','stage5_only','all')
+""")
+def guarded(source,skip):
+    add(f"if MODE != '{skip}':\n"+textwrap.indent(source,'    '))
+
+def source(i):
+    return ''.join(previous[i]['source'])
+
+add('## Часть I. Прежние пять экспериментов. При search_only ячейки пропускаются.\n\n'+source(0).split('\n',1)[1],True)
+for c in previous[1:]:
+    guarded(''.join(c['source']).replace('VOLUME = None\n',''),'search_only')
+
+add('''## Часть II. G0–G5 · замена генератора
+G0 — Regex, G1 — QA, G2 — NER, G3 — Regex + QA, G4 — Regex + NER, G5 — все три.
+QA и NER обучаются по очереди на ruRoberta-large. Оба возвращают до пяти разных текстов
+из реплик покупателя. E5-small выбирает первую сумму, B_validator применяет порог 0,36.
+Весь список сохраняется до порога. Сравнение на val исследовательское.
+
+Выходы находятся в persistent_volume/runs/stage5/search_v1. После завершения скачайте search_report.zip,
+search_weights.zip и answer.csv. Дополнительный answer_best_val.csv появится, если лидер отличается
+от основного варианта. Автоматической отправки на Stepik нет.''',True)
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    manifest=hashlib.sha256(archive.read('manifest.json')).hexdigest()
+setup=source(1).replace("RUN = 'stage5_v1'\nVOLUME = None","RUN = SEARCH_RUN\nassert RUN != 'stage5_v1'")
+setup=setup.replace(repr(original_sha),repr(HEAD)).replace(
+    'config = dict(seed=42, batch=32, epochs=5, patience=2, hard_weight=3.0, large_lr=1e-5)',
+    """config = dict(seed=42, batch=16, save_steps=100, threshold=0.36, qa=dict(
+    model='ai-forever/ruRoberta-large',revision='5192d064ca6ac67c14c40e017ce41612e010f05f',
+    epochs=3, lr=2e-5, length=512, stride=128, tokens=18, batch=16, warmup=0.1, decay=0.01,
+    top=5, question='Какая максимальная цена приемлема для покупателя?'))""")
+guarded(setup,'stage5_only')
+unpack=source(2).replace(base64.b64encode(original).decode(),base64.b64encode(search).decode())
+unpack=unpack.replace("if not (folder/'unpacked.ok').exists():",f"""old = volume/'runs/stage5/stage5_v1/inputs'
+if not (folder/'unpacked.ok').exists() and (old.parent/'unpacked.ok').exists() and (old/'manifest.json').is_file() and sha(old/'manifest.json')=={manifest!r}:
+    shutil.copytree(old,inp,dirs_exist_ok=True)
+    (folder/'unpacked.ok').touch()
+if not (folder/'unpacked.ok').exists():""").replace('for name,value in json.loads',f"""assert sha(inp/'manifest.json')=={manifest!r}
+for name,value in json.loads""")
+unpack=unpack.replace("cfg.write_text(json.dumps(config))", "cfg.with_suffix('.tmp').write_text(json.dumps(config))\ncfg.with_suffix('.tmp').replace(cfg)")
+guarded(unpack,'stage5_only')
+guarded(source(3).replace("if (folder/'complete.json').exists():",
+    "if (folder/'complete.json').exists() or (folder/f'time_{name}.json').exists():")
+    .replace('RobertaForSequenceClassification,Bert','RobertaForTokenClassification,RobertaForQuestionAnswering,Bert'),'stage5_only')
+for name,desc in [('control','Повторный расчёт G0 и сверка с сохранённым B'),
+                  ('qa','QA · начало и конец фрагмента'),('ner','NER · метки BIO'),
+                  ('compare','G0–G5 · оценка и фиксация выбора')]:
+    guarded(f"# {desc}\njob('{name}')",'stage5_only')
+guarded("""from csv import DictReader
+with (folder/'comparison.csv').open() as f:
+    for m in DictReader(f):
+        print(m['name'],m['sources'],'macro-F1',round(float(m['macro_f1']),5),
+              'Services',round(float(m['Services']),5),'покрытие',m['covered'],'из',m['prices'],
+              'новых найдено',m['new'],'выдано',m['new_emitted'],'95% ДИ',m['low'],m['high'])
+print('Выбор',json.loads((folder/'selection.json').read_text()))""",'stage5_only')
+guarded("""# Проверка CSV и упаковка
+job('submit')
+job('export')
+from IPython.display import FileLink,display
+submission=json.loads((folder/'submission.json').read_text())
+print(submission)
+for name in ['search_report.zip','search_weights.zip',*submission]:
+    p=folder/name
+    if name.endswith('.zip'):
+        with zipfile.ZipFile(p) as z: assert z.testzip() is None
+    else:
+        assert sha(p)==submission[name]['sha256']
+    print(p,round(p.stat().st_size/2**20,2),'МиБ')
+    if p.is_relative_to(Path.cwd()): display(FileLink(str(p.relative_to(Path.cwd()))))
+done=folder/'complete.tmp'
+done.write_text(json.dumps(dict(finished=time.time(),submission=submission)))
+done.replace(folder/'complete.json')
+lock.close()
+print('Эксперимент G0–G5 завершён')""",'stage5_only')
 Path('notebooks/stage5_a100.ipynb').write_text(json.dumps(dict(cells=cells,nbformat=4,nbformat_minor=4,
     metadata=dict(kernelspec=dict(name='python3',language='python',display_name='Python 3'))),
     ensure_ascii=False,indent=1))
