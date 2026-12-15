@@ -90,18 +90,27 @@ def marginal(out, rows):
                          for i,(_,_,pairs) in enumerate(rows)]).mean()
 
 
-def qa(ds, train, root, config):
+def qa(ds, train, root, config, kind='qa'):
     from transformers import RobertaTokenizerFast, RobertaForQuestionAnswering
     cfg = config['qa']
-    store = Store(root,'qa')
+    store = Store(root,kind)
+    if kind == 'ner':
+        from transformers import RobertaForTokenClassification
+        from .search_ner import loss, decode as extract
+        factory, kwargs = RobertaForTokenClassification, {'num_labels':3}
+    else:
+        factory, kwargs, loss, extract = RobertaForQuestionAnswering, {}, marginal, decode
     tok = RobertaTokenizerFast.from_pretrained(cfg['model'],revision=cfg['revision'])
     torch.manual_seed(config['seed'])
-    net = RobertaForQuestionAnswering.from_pretrained(cfg['model'],revision=cfg['revision']).cuda()
+    net = factory.from_pretrained(cfg['model'],revision=cfg['revision'],**kwargs).cuda()
+    if config.get('export_model'):
+        tok.save_pretrained(store.root/'architecture')
+        net.config.save_pretrained(store.root/'architecture')
     smoke = config['split']=='smoke'
     if not smoke and not store.read('complete.json'):
         from collections import Counter
         fit, dev, status = [],[],Counter()
-        for d in tqdm(train,desc='QA offsets'):
+        for d in tqdm(train,desc=kind+' offsets'):
             rows, label = windows(d,tok,cfg)
             status[label] += 1
             if label in ('none','aligned'):
@@ -128,7 +137,7 @@ def qa(ds, train, root, config):
             if first >= (epoch+1)*n:
                 continue
             net.train()
-            for step,j in enumerate(tqdm(order,desc=f'QA {epoch+1}'),epoch*n):
+            for step,j in enumerate(tqdm(order,desc=f'{kind} {epoch+1}'),epoch*n):
                 if step < first:
                     continue
                 chunk = fit[j*bs:(j+1)*bs]
@@ -140,8 +149,8 @@ def qa(ds, train, root, config):
                         for i in range(0,len(chunk),micro):
                             rows = chunk[i:i+micro]
                             with torch.autocast('cuda',dtype=torch.bfloat16):
-                                loss = marginal(net(**tensor(tok,rows)),rows)
-                            (loss*(len(rows)/len(chunk))).backward()
+                                value_loss = loss(net(**tensor(tok,rows)),rows)
+                            (value_loss*(len(rows)/len(chunk))).backward()
                         break
                     except torch.cuda.OutOfMemoryError:
                         if micro == 1:
@@ -150,7 +159,7 @@ def qa(ds, train, root, config):
                         torch.cuda.empty_cache()
                 torch.nn.utils.clip_grad_norm_(net.parameters(),1.,error_if_nonfinite=True)
                 opt.step()
-                if (step+1)%50==0 and step+1 < (epoch+1)*n:
+                if (step+1)%config.get('save_steps',50)==0 and step+1 < (epoch+1)*n:
                     number = (store.read('resume.json') or {'epoch':0})['epoch']+1
                     store.checkpoint('resume',number,lambda p:torch.save(dict(model=net.state_dict(),
                         opt=opt.state_dict(),step=step+1,best=best,micro=micro,rng=torch.cuda.get_rng_state()),p))
@@ -159,8 +168,9 @@ def qa(ds, train, root, config):
             with torch.inference_mode(), torch.autocast('cuda',dtype=torch.bfloat16):
                 for i in range(0,len(dev),micro):
                     rows = dev[i:i+micro]
-                    value += marginal(net(**tensor(tok,rows)),rows).item()*len(rows)/len(dev)
-            print('QA dev NLL', value)
+                    value += loss(net(**tensor(tok,rows)),rows).item()*len(rows)/len(dev)
+            print(kind, 'epoch',epoch+1,'dev loss', value,flush=True)
+            store.save_json(f'epoch_{epoch+1}.json',dict(loss=value,micro=micro))
             if value < best:
                 best = value
                 store.put('best.pt',lambda p:torch.save(net.state_dict(),p))
@@ -170,6 +180,8 @@ def qa(ds, train, root, config):
         store.save_json('complete.json',dict(best=best,sha=digest(store.root/'best.pt')))
         del opt
     if not smoke:
+        if digest(store.root/'best.pt') != store.read('complete.json')['sha']:
+            raise ValueError(f'Corrupt {kind} weights')
         net.load_state_dict(torch.load(store.root/'best.pt',map_location='cpu',weights_only=True))
     net.eval()
     records = [windows(d,tok,cfg)[0] for d in ds]
@@ -178,7 +190,9 @@ def qa(ds, train, root, config):
     def forward(rows):
         with torch.autocast('cuda',dtype=torch.bfloat16):
             out = net(**tensor(tok,rows))
+        if kind == 'ner':
+            return [x[:len(r[0])].float().tolist() for r,x in zip(rows,out.logits)]
         return [[a[:len(r[0])].float().tolist(),b[:len(r[0])].float().tolist()]
                 for r,a,b in zip(rows,out.start_logits,out.end_logits)]
-    scores = iter(batches(root/'qa.db','smoke' if smoke else store.read('complete.json'),tasks,config['batch'],forward))
-    return [decode(d,rows,[next(scores) for _ in rows],cfg) for d,rows in zip(ds,records)]
+    scores = iter(batches(root/(kind+'.db'),'smoke' if smoke else store.read('complete.json'),tasks,config['batch'],forward))
+    return [extract(d,rows,[next(scores) for _ in rows],cfg) for d,rows in zip(ds,records)]
