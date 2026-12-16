@@ -493,3 +493,27 @@ PyPI и Hugging Face. Кеш в runs/pair/hf переиспользуется п
 python scripts/budget_pack.py runs/stage5/stage5_inputs.zip ~/Downloads/pair_report.zip runs/stage5/stage5_8h_inputs.zip
 python scripts/budget_notebook.py runs/stage5/stage5_8h_inputs.zip
 ```
+
+## Pair с полным пересчётом Stage 5
+
+Загрузите `notebooks/end2end_a100.ipynb` и приватный `end2end_inputs.zip` в persistent_volume.
+В ядре Stage 5 на A100 выполните Run All. Ноутбук проверяет SHA четырёх best.pt из
+`runs/stage5/stage5_v2/models` либо извлекает их из stage5_weights.zip. WEIGHTS позволяет указать путь вручную.
+Для повторной сборки из исходных отчётов выполните
+
+```bash
+python scripts/end2end_pack.py pair_report.zip stage5_report.zip data runs/pair/end2end_inputs.zip
+python scripts/end2end_notebook.py runs/pair/end2end_inputs.zip
+```
+
+Запуск предназначен для фиксированных val/test. Генератор повторяет extended и добавляет сохранённые
+фрагменты QA0. Проверяются позиции в реплике, тексты, порядок E5 и варианты обоих декодеров.
+Qwen, T-lite, E5-small, QA0, CatBoost и исходный dialogue_presence используют сохранённые оценки.
+R3 сортирует весь top-8. V2 проверяет каждый вариант, P3 оценивает диалог, L2 сравнивает список с NONE.
+Для объединения оценки возвращаются к исходным ID по точному тексту. Логистическая регрессия
+выбирает максимум среди доступных вариантов и NONE. У P3 нет жёсткого права вето.
+
+В persistent_volume/runs/pair/end2end_v1 сохраняются оценки по моделям и выборкам, components.json,
+comparison.csv, chooser.joblib, answer.csv и end2end_report.zip. После обрыва повторите Run All.
+complete.json подтверждает проверку архива. Для воспроизведения храните также оба входных ZIP.
+CSV всегда относится к Full. Отправки на платформу нет.
