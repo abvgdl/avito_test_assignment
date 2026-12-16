@@ -517,3 +517,30 @@ R3 сортирует весь top-8. V2 проверяет каждый вар�
 comparison.csv, chooser.joblib, answer.csv и end2end_report.zip. После обрыва повторите Run All.
 complete.json подтверждает проверку архива. Для воспроизведения храните также оба входных ZIP.
 CSV всегда относится к Full. Отправки на платформу нет.
+
+## Live · запуск всех моделей на A100 80 ГБ
+
+Загрузите `notebooks/live_a100.ipynb` и приватный `live_inputs.zip` в persistent_volume.
+В ядре Stage 5 с Python 3.10 или 3.11 нажмите Run All. Нужны папка stage5_v2 с четырьмя
+обученными моделями либо stage5_weights.zip и доступ к PyPI, индексу PyTorch и Hugging Face.
+Старый QA из pair_v1 можно положить в qa/best.pt под persistent_volume.
+При отсутствии исходного SHA ноутбук обучает QA на train с сохранением прогресса.
+Qwen и T-lite загружаются последовательно в BF16 из закреплённых ревизий.
+
+Для пересборки из локальных материалов проекта выполните
+
+```bash
+python scripts/live_pack.py runs/pair/pair_inputs.zip runs/pair/end2end_inputs.zip runs/pair/live_inputs.zip
+python scripts/live_notebook.py runs/pair/live_inputs.zip
+```
+
+В новом RUN оценки вычисляются заново. Исходные ответы Pair используются только для сравнения на val.
+QA и extended дают объединение точных фрагментов, E5-small и CatBoost оценивают все вхождения.
+R3 сортирует все уникальные тексты до отбора восьми. V2, L2, Qwen и T-lite получают этот список.
+P3 и TF-IDF оценивают весь диалог. Логистическая регрессия выбирает между NONE и фрагментами.
+После оценки по пяти групповым фолдам val она обучается на допустимых строках val для test.
+
+Результаты лежат в persistent_volume/runs/pair/live_v1. status.json показывает текущую фазу,
+validation.zip сохраняется до test, live_report.zip и проверенный answer.csv появляются в конце.
+Отчёт не включает тяжёлые веса. Сохраняйте каталог запуска, особенно qa/best.pt.
+Повторный Run All с тем же RUN продолжит расчёт. Новый RUN пересчитает все оценки.
