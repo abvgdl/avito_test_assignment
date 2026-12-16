@@ -41,7 +41,7 @@ def e5(root, ds, groups, cfg):
 def build(root, ds, cfg, extras):
     raw = generate(ds,'extended')
     groups = [extend(d,g if cfg['regex'] else [],q) for d,g,q in zip(ds,raw,extras,strict=True)]
-    val = cfg['split'] != 'test'
+    val = cfg['split'] != 'test' and not cfg.get('fresh', False)
     control = read(root/'control.json') if val else None
     if cfg['cat']:
         model = CatBoostScorer(dict(seller_context=True, iterations=450, depth=6, learning_rate=.08, threads=4),42)
