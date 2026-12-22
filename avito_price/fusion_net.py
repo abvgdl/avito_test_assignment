@@ -82,6 +82,8 @@ class Net:
         if self.kind == "moe":
             logits, bgate = self.linear(np.concatenate([h[:, :1], pool], -1), "gate")
             w = softmax(logits, axis=-1)
+            if not train:
+                self.weights = w[:, 0]
             p = (experts * w).sum(-1)
 
             def backward(y):
