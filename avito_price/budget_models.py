@@ -62,6 +62,13 @@ def rows_for(ds,rows,groups,ids,tok,spec,training):
             if status in ('aligned','none'):
                 data.extend(windows_i)
         return data
+    if spec['name']=='D1':
+        from .moe_oof import document
+        result = []
+        for i in ids:
+            seq = document(ds[i],tok)
+            result.append(dict(i=i,ids=seq,blocks=None,n=len(seq),y=int(ds[i].target!=NONE)))
+        return result
     if spec['kind']=='presence':
         from .dialogue_presence import dialogue_document
         result = []
@@ -86,7 +93,7 @@ def batch_loss(net,tok,rows,spec,device,seed=None):
     return torch.nn.functional.cross_entropy(logits,torch.tensor([x['y'] for x in rows],device=device))
 
 
-def fit(folder,spec,ds,rows,groups,fit_ids,dev_ids,deadline,device='cuda',batch=32):
+def fit(folder,spec,ds,rows,groups,fit_ids,dev_ids,deadline,device='cuda',batch=32,microbatch=None):
     store = Store(folder/'models',spec['name'])
     torch.manual_seed(42)
     done = store.read('trained.json')
@@ -102,7 +109,7 @@ def fit(folder,spec,ds,rows,groups,fit_ids,dev_ids,deadline,device='cuda',batch=
         train.sort(key=length)
         dev.sort(key=length)
         opt = torch.optim.AdamW(net.parameters(),lr=spec['lr'],weight_decay=.01)
-        history,first,micro = [],0,batch
+        history,first,micro = [],0,microbatch or batch
         if resume:
             state = torch.load(resume,map_location='cpu',weights_only=True)
             net.load_state_dict(state['model'])
