@@ -55,3 +55,18 @@ class TestPseudo(unittest.TestCase):
                 self.assertEqual(scores["proxy_scores"][str(paths[1])]["delta"], 0)
             with self.assertRaises(ValueError):
                 pl.aligned(paths[0], ds * 2, "target_price")
+
+    @patch.dict(os.environ, VOIDLUV_API_KEY="fake")
+    @patch.object(pl, "request_label", return_value=(("500", 2, 4, 7, False), "mock", {"total_tokens": 100}))
+    def test_shared_budget(self, call):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reserve = sum(len(m["content"].encode()) for m in pl.messages(self.d)) + 64 + pl.MAX_OUTPUT
+            with self.assertRaises(RuntimeError):
+                pl.run_labels([self.d], root, "a", True, "pilot", 1)
+            call.assert_not_called()
+            pl.run_labels([self.d], root, "a", True, "pilot", reserve)
+            pl.run_labels([self.d], root, "a", True, "val", reserve)
+            with self.assertRaises(RuntimeError):
+                pl.run_labels([self.d], root, "b", True, "test", reserve)
+            call.assert_called_once()

@@ -100,16 +100,37 @@ def request_label(d, model, key):
     return validate(d, item), reply.get("model"), reply.get("usage") or {}
 
 
-def run_labels(ds, folder, model, send, split):
+def budgeted_request(db, d, model, key, limit):
+    # Reserve before sending. Keep the reservation on crashes or missing usage.
+    reserve = sum(len(m["content"].encode()) for m in messages(d)) + 64 + MAX_OUTPUT
+    db.execute("BEGIN IMMEDIATE")
+    spent = db.execute("SELECT COALESCE(SUM(tokens), 0) FROM calls").fetchone()[0]
+    if spent + reserve > limit:
+        db.rollback()
+        raise RuntimeError(f"Token budget reached: {spent} used or reserved, limit {limit}")
+    row = db.execute("INSERT INTO calls(tokens) VALUES (?)", (reserve,)).lastrowid
+    db.commit()
+    result = request_label(d, model, key)
+    used = result[2].get("total_tokens")
+    if type(used) is int and used > 0:
+        db.execute("UPDATE calls SET tokens=? WHERE rowid=?", (used, row))
+    return result
+
+
+def run_labels(ds, folder, model, send, split, limit=6_000_000):
     if not send or not model:
         raise ValueError("Explicit --send and --model are required")
     key = os.environ.get("VOIDLUV_API_KEY")
+    keyfile = Path.home() / ".config/avito/voidluv.key"
+    if not key and keyfile.is_file():
+        key = keyfile.read_text().strip()
     if not key:
         raise ValueError("Set VOIDLUV_API_KEY locally")
     folder.mkdir(parents=True, exist_ok=True)
     labels = []
     with sqlite3.connect(folder / "cache.sqlite") as db:
         db.execute("CREATE TABLE IF NOT EXISTS labels (id TEXT PRIMARY KEY, value TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS calls (tokens INTEGER NOT NULL)")
         for d in ds:
             identity = [URL, model, MAX_OUTPUT, messages(d), d.chat_id, [m.text for m in d.messages]]
             uid = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
@@ -117,7 +138,7 @@ def run_labels(ds, folder, model, send, split):
             if hit:
                 result = json.loads(hit[0])
             else:
-                result = request_label(d, model, key)
+                result = budgeted_request(db, d, model, key, limit)
                 db.execute("INSERT INTO labels VALUES (?,?)", (uid, json.dumps(result)))
                 db.commit()
             (price, line, start, end, review), returned, usage = result
@@ -177,6 +198,7 @@ def main():
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, default=Path("runs/pseudo"))
     parser.add_argument("--model")
+    parser.add_argument("--token-limit", type=int, default=6_000_000)
     parser.add_argument("--send", action="store_true")
     parser.add_argument("--answer", action="append", type=Path, default=[])
     parser.add_argument("--rub-per-million", type=float, default=1.74)
@@ -188,7 +210,7 @@ def main():
     else:
         path = a.out / (a.split + ".csv")
         if a.mode == "label":
-            run_labels(ds, a.out, a.model, a.send, a.split)
+            run_labels(ds, a.out, a.model, a.send, a.split, a.token_limit)
         result = evaluate(ds, path, a.answer, a.split)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
