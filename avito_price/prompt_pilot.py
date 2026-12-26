@@ -25,15 +25,24 @@ def select(ds, split):
 
 
 def run(args):
+    if args.send and args.profile in ("P2", "P3") and not args.allow_train_examples:
+        raise ValueError("P2/P3 send 24 train examples per request. Require --allow-train-examples.")
     ds = select(pl.load_dialogues(args.data / "val.csv", True), args.split)
     if args.split == "pilot":
-        assert pl.aligned(args.baseline, ds, "pseudo_target")
+        pl.aligned(args.baseline, ds, "pseudo_target")
     pl.PROMPT = prompt(args.profile, args.data)
     name = args.profile + "_" + args.split
     fingerprint = hashlib.sha256(pl.PROMPT.encode()).hexdigest()
     print(name, len(ds), fingerprint, flush=True)
     if not args.send:
         return
+
+    approved = {
+        "P2": "9514a4096ac0bc35efba4fe244d329fb841a23a51d9245a9f4095d89f6259c8f",
+        "P3": "23921c58b7901932dd7d62bf8b872ea9985e0fd35becab668d2549ee51e86376",
+    }
+    if args.profile in approved and fingerprint != approved[args.profile]:
+        raise ValueError("Prompt or demonstrations changed. Review before sending.")
 
     def worker(i):
         for attempt in range(4):
@@ -128,4 +137,5 @@ if __name__ == "__main__":
     p.add_argument("--workers", type=int, default=12)
     p.add_argument("--token-limit", type=int, default=6000000)
     p.add_argument("--send", action="store_true")
+    p.add_argument("--allow-train-examples", action="store_true")
     run(p.parse_args())

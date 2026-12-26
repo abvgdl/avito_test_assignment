@@ -29,3 +29,12 @@ class TestPrompts(unittest.TestCase):
         for price, expected in [("100", 1), ("200", 0), ("NONE", 0.5)]:
             self.assertEqual(agreement(ds, [price], bundle)["agreement"], expected)
         self.assertEqual(paired_interval(ds, ["100"], ["100"], 10), [0, 0])
+
+    def test_examples_require_opt_in(self):
+        from types import SimpleNamespace
+
+        from avito_price.prompt_pilot import run
+
+        for profile in ("P2", "P3"):
+            with self.assertRaisesRegex(ValueError, "allow-train-examples"):
+                run(SimpleNamespace(profile=profile, send=True, allow_train_examples=False))
