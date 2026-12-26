@@ -12,7 +12,7 @@ def code(s):
     cells.append(dict(cell_type='code',metadata={},source=s.splitlines(True),execution_count=None,outputs=[]))
 md("""# Сравнение качества и скорости финальных архитектур (A100)
 Только полный val.csv. Веса экспертов не обучаются. Pair A5 и no_llm используют восстановленные исторические grouped-val логрег-стекеры (вне замера); это исследовательский cross-fit на val. MoE использует замороженные fusion-веса из train OOF.
-Полное сравнение: A100 80 ГБ (Pair BF16). На 20 ГБ установите FULL_PAIR=False. Повторный запуск пропускает законченные стадии; незавершённая стадия пересчитывается с чистым кэшем. Результаты разных GPU не смешиваются. Ни test.csv, ни старые веса не изменяются.
+Полное сравнение: A100 80 ГБ (Pair BF16). На 20 ГБ установите FULL_PAIR=False. Повторный запуск пропускает законченные стадии; незавершённая стадия пересчитывается с чистым кэшем. Результаты разных GPU не смешиваются. Ни test.csv, ни старые веса не изменяются. Если Pair не найден, выполняются MoE/L2; можно позже добавить Pair в тот же RUN.
 """)
 code("""from pathlib import Path
 import os,sys,json,shutil,hashlib,subprocess,time,fcntl,zipfile,io,base64
@@ -40,10 +40,25 @@ with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
         if p.is_file() and p.suffix in ('.py','.yaml','.yml'):z.write(p,p.relative_to(ROOT))
     for n in ('requirements-moe.txt','requirements-encoder.txt','requirements-pair.txt'):z.write(ROOT/n,n)
 code("payload=base64.b64decode("+repr(base64.b64encode(buf.getvalue()).decode())+")\nsource_sha=hashlib.sha256(payload).hexdigest()\nsrc=root/('src_'+source_sha[:12])\nwith zipfile.ZipFile(io.BytesIO(payload)) as z:z.extractall(src)\nprint(source_sha)\n")
-code("""required=[VAL,PAIR_ROOT/'train.csv',PAIR_ROOT/'checkpoint/config.json',PAIR_ROOT/'model.cbm',
-          PAIR_ROOT/'dialogue_presence.joblib',PAIR_ROOT/'qa/best.pt',PAIR_ROOT/'qa/complete.json',
-          *[PAIR_ROOT/'val/full'/f'{n}.json' for n in ('pool','config','folds','predictions','qwen_zero','tlite_zero')],
-          MOE_ROOT/'val/cat.cbm',MOE_ROOT/'fusion/M0.joblib',MOE_ROOT/'fusion/M1.joblib',MOE_ROOT/'fusion/calibration.json']
+code("""# MoE is independently usable even if the historical Pair run is missing.
+def pair_files(path):
+    return [path/'train.csv',path/'checkpoint/config.json',path/'model.cbm',
+            path/'dialogue_presence.joblib',path/'qa/best.pt',path/'qa/complete.json',
+            *[path/'val/full'/f'{n}.json' for n in ('pool','config','folds','predictions','qwen_zero','tlite_zero')]]
+def pair_missing(path):
+    return [str(p) for p in pair_files(path) if not p.is_file()]
+if pair_missing(PAIR_ROOT):
+    alternatives=[p for p in (VOLUME/'runs/pair').glob('*') if p.is_dir() and not pair_missing(p)]
+    if len(alternatives)==1:
+        PAIR_ROOT=alternatives[0]
+        print('Найден полный Pair:',PAIR_ROOT)
+    elif alternatives:
+        print('Найдено несколько Pair:',alternatives,'Укажите PAIR_ROOT вручную.')
+missing_pair=pair_missing(PAIR_ROOT)
+PAIR_READY=not missing_pair
+if not PAIR_READY:
+    print('Pair временно пропущен. MoE/L2 продолжат работу. Не найдены:\\n'+'\\n'.join(missing_pair))
+required=[VAL,MOE_ROOT/'val/cat.cbm',MOE_ROOT/'fusion/M0.joblib',MOE_ROOT/'fusion/M1.joblib',MOE_ROOT/'fusion/calibration.json']
 for name in ('Q1','R3','L2','D1','T2'):
     required += [MOE_ROOT/'val/models'/name/'best.pt',MOE_ROOT/'val/models'/name/'trained.json',MOE_ROOT/'val/models'/name/'architecture/config.json']
 for name in ('M2','M3','M4_rank','M4_emit','M5'):
@@ -53,6 +68,7 @@ if missing:raise FileNotFoundError('Не найдены артефакты ст�
 if shutil.disk_usage(root).free<3*2**30:raise RuntimeError('Нужно минимум 3 ГиБ свободного диска; старые веса не удаляем')
 signature=dict(source=source_sha,val=hashlib.sha256(VAL.read_bytes()).hexdigest(),
                artifacts={str(p):[p.stat().st_size,p.stat().st_mtime_ns] for p in required})
+pair_artifacts={str(p):[p.stat().st_size,p.stat().st_mtime_ns] for p in pair_files(PAIR_ROOT)} if PAIR_READY else None
 print('val SHA',signature['val'])
 """)
 code("""# Старый encoder runtime и отдельный decoder runtime (без конфликтов CUDA).
@@ -82,20 +98,35 @@ else:
 print('Encoder:',enc_info)
 if enc_info['free']<14*2**30:raise RuntimeError('Нужно 14 ГиБ свободной VRAM')
 dec_info=None
-if FULL_PAIR:
-    if enc_info['free']<=30*2**30:raise RuntimeError('Pair BF16: нужна отдельная A100 80 ГБ; либо FULL_PAIR=False')
+DECODER_READY=PAIR_READY and FULL_PAIR and enc_info['free']>30*2**30
+if PAIR_READY and FULL_PAIR and not DECODER_READY:print('Меньше 30 ГиБ свободной VRAM: декодеры пропущены; Pair no_llm доступен.')
+if DECODER_READY:
     choices=[Path(DECODER_PYTHON)] if DECODER_PYTHON else sorted((VOLUME/'runs/pair').glob('env-*/bin/python'))
     for p in choices:
         lib=p.parent.parent/'lib'/('python'+str(sys.version_info.major)+'.'+str(sys.version_info.minor))/'site-packages'
         dec_env=dict(base,PYTHONPATH=str(src),LD_LIBRARY_PATH=':'.join([str(q) for q in (lib/'nvidia').glob('*/lib')]+[str(lib/'torch/lib'),os.getenv('LD_LIBRARY_PATH','')]))
         dec_info=check(p,dec_env,'5.5.0',False)
         if dec_info:dec_python=str(p);break
-    if not dec_info:raise RuntimeError('Нужен готовый decoder runtime Pair (Transformers 5.5.0, torch CUDA). Укажите DECODER_PYTHON из прошлого запуска.')
-    print('Decoder:',dec_info)
+    if not dec_info:
+        DECODER_READY=False
+        print('Decoder runtime не найден; A5 пропущен. Укажите DECODER_PYTHON из прошлого запуска.')
+    elif dec_info['free']<=30*2**30:
+        DECODER_READY=False
+        print('Недостаточно VRAM в decoder runtime; A5 пропущен.')
+    else:print('Decoder:',dec_info)
 signature['encoder']={k:v for k,v in enc_info.items() if k!='free'}
 manifest=root/'benchmark_manifest.json'
 old=json.loads(manifest.read_text()) if manifest.exists() else {}
-if old and any(old.get(k)!=v for k,v in signature.items()):raise RuntimeError('Изменились веса, данные, код или GPU. Укажите другой RUN.')
+if old:
+    # Former manifests recorded all artifacts together. Accept only if the
+    # already measured MoE inputs and hardware are identical.
+    prior_artifacts=old.get('artifacts',{})
+    common={k:v for k,v in signature.items() if k!='artifacts'}
+    if any(old.get(k)!=v for k,v in common.items()) or any(prior_artifacts.get(k)!=v for k,v in signature['artifacts'].items()):
+        raise RuntimeError('Изменились веса, данные, код или GPU. Укажите другой RUN.')
+old_pair=old.get('pair_artifacts') or {k:v for k,v in old.get('artifacts',{}).items() if k not in signature['artifacts']} or None
+if old_pair and pair_artifacts and old_pair!=pair_artifacts:raise RuntimeError('Изменились входы Pair; используйте другой RUN.')
+signature['pair_artifacts']=pair_artifacts or old_pair
 signature['decoder']={k:v for k,v in dec_info.items() if k!='free'} if dec_info else old.get('decoder')
 if old.get('decoder') and old['decoder']!=signature['decoder']:raise RuntimeError('Другой decoder runtime; новый RUN')
 manifest.write_text(json.dumps(signature,indent=2))
@@ -136,10 +167,13 @@ code("""for s in ('Q1','R3','L2','L2_direct','D1','T2','cat','M0','M1','M2','M3'
     stage(s)
 """)
 md("## 2. Pair — восстановление исторических стекеров вне замера. Старые прогнозы только для cross-fit и проверки, эксперты пересчитываются.")
-code("""for s in ('pair_prepare','pair_qa','pair_pool','no_llm'):
-    stage(s)
-if FULL_PAIR:
-    for s in ('qwen','tlite','A5'):stage(s)
+code("""if PAIR_READY:
+    for s in ('pair_prepare','pair_qa','pair_pool','no_llm'):
+        stage(s)
+    if DECODER_READY:
+        for s in ('qwen','tlite','A5'):stage(s)
+    else:print('A5 пропущен; результаты MoE/L2 и Pair no_llm сохраняются.')
+else:print('Pair пропущен: нужны артефакты старого запуска. MoE/L2 завершены.')
 """)
 md("## 3. Отчёт. Время — сумма холодных стадий (загрузка моделей, подготовка, вычисление, запись), без установки зависимостей, скачивания и обучения. Throughput всего val, не latency p95. Пик VRAM — максимум пиков стадий. При возобновлении учитывается только успешно завершённый чистый запуск стадии.")
 code("""step('report')
@@ -158,8 +192,6 @@ if args.gpu=="40":
         text=text.replace("A100 80 ГБ (Pair BF16)", "A100 40 ГБ (Pair BF16, начальный батч декодеров 8, при OOM — уменьшение до 1)")
         text=text.replace("RUN='architecture_speed_v1'", "RUN='architecture_speed_a100_40gb_v1'\nDECODER_BATCH=8")
         text=text.replace("signature=dict(source=source_sha,val=", "signature=dict(decoder_batch=DECODER_BATCH,source=source_sha,val=")
-        text=text.replace("if enc_info['free']<=30*2**30:raise RuntimeError('Pair BF16: нужна отдельная A100 80 ГБ; либо FULL_PAIR=False')", "if enc_info['free']<=30*2**30:raise RuntimeError('Pair BF16: требуется более 30 ГиБ свободной VRAM на A100 40 ГБ; либо FULL_PAIR=False')")
-        text=text.replace("print('Decoder:',dec_info)", "if dec_info['free']<=30*2**30:raise RuntimeError('Недостаточно свободной VRAM для BF16 декодера')\n    print('Decoder:',dec_info,'initial batch:',DECODER_BATCH)")
         text=text.replace("    log=root/(stage+'.log')", "    if is_dec:cmd+=['--decoder-batch',str(DECODER_BATCH)]\n    log=root/(stage+'.log')")
         if cell["cell_type"]=="code":compile(text,"40 GB notebook cell","exec")
         cell["source"]=text.splitlines(True)
