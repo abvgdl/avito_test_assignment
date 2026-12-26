@@ -70,6 +70,19 @@ def paired_interval(ds, first, second, repeats=5000):
     return [delta[int(repeats * q)] for q in (0.025, 0.975)]
 
 
+def contrast(ds, first, second):
+    if len(first) != len(ds) or len(second) != len(ds):
+        raise ValueError("Both runs must cover the same dialogues")
+    return {
+        "delta": pl.exact_macro_f1(ds, second)["macro_f1"]
+        - pl.exact_macro_f1(ds, first)["macro_f1"],
+        "interval": paired_interval(ds, first, second),
+        "fixed": sum(a != d.target == b for d, a, b in zip(ds, first, second)),
+        "broken": sum(a == d.target != b for d, a, b in zip(ds, first, second)),
+        "changed": sum(a != b for a, b in zip(first, second)),
+    }
+
+
 def compare(ds, path, bundle, baseline=None):
     labels = pl.aligned(path, ds, "pseudo_target")
     result = agreement(ds, labels, bundle)
@@ -114,9 +127,14 @@ if __name__ == "__main__":
     if args.split == "pilot":
         reports["P0"] = compare(ds, args.baseline, bundle)
         baseline = pl.aligned(args.baseline, ds, "pseudo_target")
+    predictions = {}
     for profile in args.profiles:
         path = args.out / (profile + "_" + args.split + ".csv")
         reports[profile] = compare(ds, path, bundle, baseline)
+        predictions[profile] = pl.aligned(path, ds, "pseudo_target")
+    for before, after in (("P1", "P2"), ("P2", "P3"), ("P1", "P3")):
+        if before in predictions and after in predictions:
+            reports[after]["vs_" + before] = contrast(ds, predictions[before], predictions[after])
     for name, result in reports.items():
         print(name, result["macro_f1"], result["agreement"], result["pairs"])
     (args.out / ("comparison_" + args.split + ".json")).write_text(json.dumps(reports, indent=2))

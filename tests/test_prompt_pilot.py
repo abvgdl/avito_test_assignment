@@ -38,3 +38,14 @@ class TestPrompts(unittest.TestCase):
         for profile in ("P2", "P3"):
             with self.assertRaisesRegex(ValueError, "allow-train-examples"):
                 run(SimpleNamespace(profile=profile, send=True, allow_train_examples=False))
+
+    def test_paired_contrast(self):
+        from avito_price.prompt_metrics import contrast
+
+        ds = [Dialogue(i, str(i), v, (), "100") for i, v in enumerate(VERTICALS)]
+        diff = contrast(ds, ["NONE"] * 4, ["100"] * 4)
+        self.assertEqual(diff["interval"], [1, 1])
+        self.assertEqual(diff["delta"], 1)
+        self.assertEqual((diff["fixed"], diff["broken"], diff["changed"]), (4, 0, 4))
+        with self.assertRaises(ValueError):
+            contrast(ds, [], [])
