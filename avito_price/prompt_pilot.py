@@ -39,6 +39,13 @@ def run(args):
     if not args.send:
         return
 
+    approved = {
+        "P2": "9514a4096ac0bc35efba4fe244d329fb841a23a51d9245a9f4095d89f6259c8f",
+        "P3": "23921c58b7901932dd7d62bf8b872ea9985e0fd35becab668d2549ee51e86376",
+    }
+    if args.profile in approved and fingerprint != approved[args.profile]:
+        raise ValueError("Prompt or demonstrations changed. Review before sending.")
+
     def worker(i):
         for attempt in range(4):
             try:
