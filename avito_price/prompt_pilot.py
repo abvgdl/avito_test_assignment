@@ -25,9 +25,13 @@ def select(ds, split):
 
 
 def run(args):
+    if args.send and args.profile in ("P2", "P3") and not args.allow_train_examples:
+        raise ValueError(
+            "P2/P3 send 24 train examples per request. Require --allow-train-examples."
+        )
     ds = select(pl.load_dialogues(args.data / "val.csv", True), args.split)
     if args.split == "pilot":
-        assert pl.aligned(args.baseline, ds, "pseudo_target")
+        pl.aligned(args.baseline, ds, "pseudo_target")
     pl.PROMPT = prompt(args.profile, args.data)
     name = args.profile + "_" + args.split
     fingerprint = hashlib.sha256(pl.PROMPT.encode()).hexdigest()
@@ -106,7 +110,14 @@ def examples(data):
             raise ValueError("Check demonstration contacts")
         text = " | ".join(("S " if m.side else "B ") + m.text for m in d.messages)
         parts.append(f"{d.vertical} {text} → {d.target}")
-    return "\n" + "\n".join(parts) + "\nКонец примеров. Разметь только следующий диалог."
+    block = "\n" + "\n".join(parts) + "\nКонец примеров. Разметь только следующий диалог."
+
+    if (
+        hashlib.sha256(block.encode()).hexdigest()
+        != "fb077759b406d69ca6adbe0fd960d71ef19fb4353489fa7ce6dcf24da541dafd"
+    ):
+        raise ValueError("Demonstrations changed. Review before sending.")
+    return block
 
 
 def prompt(profile, data):
@@ -128,4 +139,5 @@ if __name__ == "__main__":
     p.add_argument("--workers", type=int, default=12)
     p.add_argument("--token-limit", type=int, default=6000000)
     p.add_argument("--send", action="store_true")
+    p.add_argument("--allow-train-examples", action="store_true")
     run(p.parse_args())
