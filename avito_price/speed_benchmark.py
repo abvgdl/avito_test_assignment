@@ -215,7 +215,9 @@ PIPELINES={
 GPU={'pair_qa','pair_pool','qwen','tlite','Q1','R3','L2','D1','T2'}
 
 
-def run(pair,moe,out,val,stage):
+def run(pair,moe,out,val,stage,decoder_batch=None):
+    if decoder_batch is not None and decoder_batch < 1:
+        raise ValueError("decoder_batch must be positive")
     import torch
     from .stage4_store import digest
     out.mkdir(parents=True,exist_ok=True)
@@ -253,7 +255,11 @@ def run(pair,moe,out,val,stage):
     elif stage in ('qwen','tlite'):
         from .pair_llm import score
         # The original zero-shot path still checks the frozen demonstration IDs.
-        score(out,out,stage,read(out/'pair_config.json'),load_dialogues(pair/'train.csv',True),
+        config=read(out/'pair_config.json')
+        if decoder_batch is not None:
+            config=dict(config,batch=min(config['batch'],decoder_batch))
+        print('Decoder initial batch:',config['batch'],flush=True)
+        score(out,out,stage,config,load_dialogues(pair/'train.csv',True),
               clean,read(out/'pair_pool.json'))
         value={'score_file':stage+'_zero.json'}
     elif stage in ('A5','no_llm'):
@@ -273,6 +279,8 @@ def run(pair,moe,out,val,stage):
                peak_allocated_gib=torch.cuda.max_memory_allocated()/2**30 if gpu else 0,
                peak_reserved_gib=torch.cuda.max_memory_reserved()/2**30 if gpu else 0,
                torch=torch.__version__,val_sha256=digest(val))
+    if stage in ('qwen','tlite'):
+        stats['initial_batch']=config['batch']
     save(marker,stats)
     # Large scratch SQLite files are reproducible, not weights.
     for name in {'pair_qa':['pair_qa'],'pair_pool':['e5'],'qwen':['qwen'],'tlite':['tlite'],'Q1':['Q1']}.get(stage,[]):
@@ -324,4 +332,5 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for name in ('pair','moe','out','val'):p.add_argument('--'+name,required=True,type=Path)
     p.add_argument('--stage',required=True)
+    p.add_argument('--decoder-batch',type=int,default=None)
     run(**vars(p.parse_args()))

@@ -1,7 +1,10 @@
 """Generate self-contained JupyterLab inference benchmark."""
-import base64,io,json,zipfile
+import argparse,base64,io,json,zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--gpu",choices=("40","80"),default="80")
+args=parser.parse_args()
 cells=[]
 def md(s):cells.append(dict(cell_type='markdown',metadata={},source=s.splitlines(True)))
 def code(s):
@@ -147,6 +150,19 @@ display(FileLink(os.path.relpath(root/'comparison.csv')))
 lock.close()
 """)
 nb=dict(cells=cells,metadata=dict(kernelspec=dict(display_name='Python 3',language='python',name='python3'),language_info=dict(name='python')),nbformat=4,nbformat_minor=4)
-path=ROOT/'notebooks/architecture_speed_a100.ipynb'
+if args.gpu=="40":
+    # Keep the 80 GB profile intact. Limit only the decoder batch, not encoder
+    # batches, options, precision, prompts or model checkpoints.
+    for cell in cells:
+        text="".join(cell["source"])
+        text=text.replace("A100 80 ГБ (Pair BF16)", "A100 40 ГБ (Pair BF16, начальный батч декодеров 8, при OOM — уменьшение до 1)")
+        text=text.replace("RUN='architecture_speed_v1'", "RUN='architecture_speed_a100_40gb_v1'\nDECODER_BATCH=8")
+        text=text.replace("signature=dict(source=source_sha,val=", "signature=dict(decoder_batch=DECODER_BATCH,source=source_sha,val=")
+        text=text.replace("if enc_info['free']<=30*2**30:raise RuntimeError('Pair BF16: нужна отдельная A100 80 ГБ; либо FULL_PAIR=False')", "if enc_info['free']<=30*2**30:raise RuntimeError('Pair BF16: требуется более 30 ГиБ свободной VRAM на A100 40 ГБ; либо FULL_PAIR=False')")
+        text=text.replace("print('Decoder:',dec_info)", "if dec_info['free']<=30*2**30:raise RuntimeError('Недостаточно свободной VRAM для BF16 декодера')\n    print('Decoder:',dec_info,'initial batch:',DECODER_BATCH)")
+        text=text.replace("    log=root/(stage+'.log')", "    if is_dec:cmd+=['--decoder-batch',str(DECODER_BATCH)]\n    log=root/(stage+'.log')")
+        if cell["cell_type"]=="code":compile(text,"40 GB notebook cell","exec")
+        cell["source"]=text.splitlines(True)
+path=ROOT/'notebooks'/('architecture_speed_a100_40gb.ipynb' if args.gpu=="40" else 'architecture_speed_a100.ipynb')
 path.write_text(json.dumps(nb,ensure_ascii=False,indent=1)+'\n')
 print(path)
